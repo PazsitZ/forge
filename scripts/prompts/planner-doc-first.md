@@ -1,0 +1,1 @@
+Run in doc-first mode. The existing plan document is at: `{args}`. Run directory: `{run_dir}/`. Read the plan, invoke the researcher subagent to verify file paths and symbols, then write plan.md (structured version) and your handoff log to the run directory.

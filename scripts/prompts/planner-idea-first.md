@@ -1,0 +1,1 @@
+Run in idea-first mode. The user's task description is: `{args}`. Run directory: `{run_dir}/`. Use the Skill tool (skill: grill-me) to interview the user and clarify requirements, then invoke the researcher subagent for codebase context, then write plan.md and your handoff log to the run directory.

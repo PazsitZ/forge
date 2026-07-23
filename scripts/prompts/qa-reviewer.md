@@ -1,0 +1,1 @@
+Review the coder's output. Coder handoff log: `{run_dir}/coder.md`. Plan: `{run_dir}/plan.md`. Run directory: `{run_dir}/`. Read all touched files first, then write review-findings.md and your handoff log.

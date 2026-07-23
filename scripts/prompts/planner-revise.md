@@ -1,0 +1,1 @@
+The user requested revisions to the plan before approving it. Correction: `{correction}`. Existing plan is at `{run_dir}/plan.md`. Revise plan.md to incorporate the correction, then write an updated planner handoff log.

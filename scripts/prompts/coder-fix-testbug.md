@@ -1,0 +1,1 @@
+The test-writer found a source bug. Test-writer handoff log: `{run_dir}/test-writer.md`. Bug description: `{escalate_reason}`. Fix the source bug described. Do not modify test files. Write an updated coder handoff log.

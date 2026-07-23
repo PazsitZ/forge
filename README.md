@@ -8,7 +8,7 @@
 
 A drop-in set of Claude Code / CoPilot agent definitions and a slash command that turn a task description
 into reviewed, tested code — with human approval gates at each major stage.
-Language and framework agnostic. Configurable for any project via four placeholders.
+Language and framework agnostic. Configurable for any project via five placeholders.
 (Applicable for any other agentic tool with the correct placing of agents skill and command.)
 
 <p align="center">
@@ -58,19 +58,21 @@ document it is not sure about.
 
 - [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code)  / CoPilot (any recent version)
 - A project with a `CLAUDE.md` at its root
+- Node.js — required. The orchestration driver (`scripts/forge-driver.mjs`) runs the pipeline;
+  forge does not fall back to LLM-driven routing.
 
 ---
 
 ## Installation
 
 ### Claude
-1. Copy the `agents/`, `commands/`, and `bootstrap.md` into your project's `.claude/` directory:
+1. Copy the `agents/`, `commands/`, `scripts/`, and `bootstrap.md` into your project's
+   `.claude/` directory:
 
    ```
    .claude/
      agents/
        coder.md
-       dispatcher.md
        docs-writer.md
        planner.md
        qa-reviewer.md
@@ -78,6 +80,21 @@ document it is not sure about.
        test-writer.md
      commands/
       forge.md
+     scripts/
+       forge-driver.mjs
+       prompts/
+         planner-idea-first.md
+         planner-doc-first.md
+         planner-escalation.md
+         planner-revise.md
+         coder-implement.md
+         coder-clarify.md
+         coder-fix-review.md
+         coder-fix-user.md
+         coder-fix-testbug.md
+         qa-reviewer.md
+         test-writer.md
+         docs-writer.md
      skills/
       interview-me/
        SKILL.md
@@ -93,13 +110,12 @@ document it is not sure about.
    ```
 
 ### CoPilot
-1. Copy the `agents/`, copy `commands/forge.md` -> `agents/`, copy `skills/interview-me` -> `skills/`, copy `prompts/`, and `bootstrap.md` into your project's `.github/` directory:
+1. Copy the `agents/`, copy `commands/forge.md` -> `agents/`, copy `skills/interview-me` -> `skills/`, copy `prompts/`, copy `scripts/` -> `.github/scripts/`, and `bootstrap.md` into your project's `.github/` directory:
 
    ```
    .github/
      agents/
        coder.md
-       dispatcher.md
        docs-writer.md
        forge.md
 	     planner.md
@@ -115,6 +131,10 @@ document it is not sure about.
        SKILL.md
      explore-space/
        SKILL.md
+     scripts/
+       forge-driver.mjs
+       prompts/
+         ... (same set as the Claude tree above)
      bootstrap.md          ← fill this in first
    ```
 
@@ -122,13 +142,13 @@ document it is not sure about.
    transcripts (`~/.claude/projects/<slug>/*.jsonl`). Under CoPilot it finds no transcripts,
    reports "no evidence available", and proposes no evictions.
 
-2. Open `bootstrap.md` with your LLM and fill in the four project-level placeholders.
+2. Open `bootstrap.md` with your LLM and fill in the five project-level placeholders.
    The guide walks through each one and tells you what to remove if a concept doesn't apply.
    
 + align models to use in agents frontmatter to fit your provider options. Follow the grades of models:
 	planner	-> deep thinking model
 	coder, qa-reviewer, test-writer, docs-writer	-> smart model
-	dispatcher, researcher -> fast/cheap model
+	researcher -> fast/cheap model
 
 3. Run `/forge` inside your coding agent.
 
@@ -195,17 +215,16 @@ the extra artifact.
 | Stage | Agent | What it does |
 |-------|-------|-------------|
 | 1 | **planner** | Interviews you, explores the codebase, writes `plan.md` |
-| — | **dispatcher** | Reads the handoff log, routes or surfaces a question |
 | ✋ | *approval gate* | You review the plan before any code is written |
 | 2 | **coder** | Implements the plan; never writes test files |
-| — | **dispatcher** | Routes or escalates back to planner if needed |
 | 3 | **qa-reviewer** | Reviews touched files; writes `review-findings.md` for test-writer |
-| — | **dispatcher** | Routes or sends bugs back to coder |
 | ✋ | *approval gate* | You review findings before tests are written |
 | 4 | **test-writer** | Writes and runs tests; escalates source bugs to coder |
-| — | **dispatcher** | Confirms pass or routes back |
 | 5 | **docs-writer** | Writes a changelog entry in `{docs-dir}/changes`, syncs living docs in `{living-docs-dir}`, closes out the source design doc |
-| — | **dispatcher** | Confirms the docs sync, or surfaces documents it would not edit unasked |
+
+Routing between stages — including escalation and the approval gates — is decided entirely by
+`scripts/forge-driver.mjs`, not by an LLM. There is no dispatcher subagent; `commands/forge.md`
+just relays the driver's `invoke_agent` / `ask_user` / `done` / `abort` actions.
 
 **Researcher** is a read-only sub-agent dispatched on demand by the planner, coder, and
 docs-writer to answer specific codebase questions without polluting their context.
@@ -251,7 +270,7 @@ The document body is never rewritten and no frontmatter key other than `status` 
 
 ## Routing and certainty grades
 
-The dispatcher reads a `certainty` field from every handoff log:
+The driver reads a `certainty` field from every handoff log's JSON payload:
 
 | Grade | Action |
 |-------|--------|
@@ -259,14 +278,15 @@ The dispatcher reads a `certainty` field from every handoff log:
 | `unsure` | Pauses and surfaces a question to you |
 | `dont-know` | Pauses and tells you what information is missing |
 
-Maximum three escalation loops on any single stage before the pipeline surfaces to you
-regardless of certainty.
+Maximum three re-entries of any single stage — whether triggered by an agent's own escalation
+or by your own Revise/Fix response at a gate — before the driver surfaces to you regardless of
+certainty and asks how to proceed.
 
 ---
 
 ## Placeholders
 
-The agent files use four tokens that must be filled in for your project.
+The agent, command, and driver files use five tokens that must be filled in for your project.
 See [`bootstrap.md`](bootstrap.md) for descriptions, guidance, and examples for each.
 
 | Placeholder | What it represents |
@@ -275,6 +295,7 @@ See [`bootstrap.md`](bootstrap.md) for descriptions, guidance, and examples for 
 | `{workflow-dir}` | Root directory for pipeline run artefacts |
 | `{docs-dir}` | Root directory for project documentation — changelog, todo, and lessons live in fixed subdirectories under it |
 | `{living-docs-dir}` | Documentation root the docs-writer keeps in sync |
+| `{driver-script}` | Path to `forge-driver.mjs` in your install layout |
 
 ---
 
@@ -283,14 +304,16 @@ See [`bootstrap.md`](bootstrap.md) for descriptions, guidance, and examples for 
 ```
 agents/
   coder.md          writes code, never test files
-  dispatcher.md     routing brain — read-only, no file writes
   docs-writer.md    writes changelog entry and syncs living docs, never modifies source files
   planner.md        produces plan.md from task or existing doc
   qa-reviewer.md    reviews code, writes review-findings.md
   researcher.md     read-only codebase explorer, discarded context
   test-writer.md    writes and runs tests, escalates source bugs
 commands/
-  forge.md          /forge slash command orchestrator
+  forge.md          /forge slash command — thin executor of the driver's actions
+scripts/
+  forge-driver.mjs  the stage machine: routing, gates, escalation caps, state
+  prompts/          per-stage task-prompt templates the driver renders
 skills/  
   interview-me/
     SKILL.md        Skill used for interviewing

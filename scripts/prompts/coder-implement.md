@@ -1,0 +1,1 @@
+Implement the plan. plan.md is at `{run_dir}/plan.md`. Planner handoff log is at `{run_dir}/planner.md`. Run directory: `{run_dir}/`. Read all context files first, then implement. Write your handoff log to the run directory.

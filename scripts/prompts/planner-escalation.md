@@ -1,0 +1,1 @@
+The coder escalated back to you. Escalation reason: `{escalate_reason}`. Existing plan is at `{run_dir}/plan.md`. Revise the plan to resolve the escalation and write an updated plan.md. Then write an updated planner handoff log.

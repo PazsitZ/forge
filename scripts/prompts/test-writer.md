@@ -1,0 +1,1 @@
+Write and run tests. Review findings: `{run_dir}/review-findings.md`. Coder handoff log: `{run_dir}/coder.md`. Plan: `{run_dir}/plan.md`. Run directory: `{run_dir}/`. Read review-findings.md first, then only source files flagged needs-deeper-look. Write tests, run the test suite, write your handoff log.

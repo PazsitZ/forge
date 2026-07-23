@@ -1,0 +1,1 @@
+The orchestrator needs clarification before proceeding to review. Clarification: `{clarification}`. plan.md is at `{run_dir}/plan.md`. Your previous handoff log is at `{run_dir}/coder.md`. Incorporate the clarification and continue implementation. Write an updated coder handoff log.

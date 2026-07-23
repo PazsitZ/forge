@@ -8,9 +8,9 @@ then search-replace across all agent files.
 
 ## Project-level placeholders
 
-These tokens appear in the agent files as `{name}`. They represent project-specific
-concepts that must be resolved once at bootstrap time. For each one: decide the value,
-replace it in every agent file that references it, and document it in `CLAUDE.md`.
+These tokens appear in the agent, command and driver files as `{name}`. They represent
+project-specific concepts that must be resolved once at bootstrap time. For each one: decide
+the value, replace it in every file that references it, and document it in `CLAUDE.md`.
 
 ---
 
@@ -42,7 +42,8 @@ agent's convention section and describe the actual pattern in `CLAUDE.md`.
 
 ### `{workflow-dir}`
 
-**Used in:** `commands/forge.md`, `agents/planner.md`, `agents/coder.md`, `agents/qa-reviewer.md`, `agents/test-writer.md`
+**Used in:** `commands/forge.md`, `agents/planner.md`, `agents/coder.md`, `agents/qa-reviewer.md`,
+`agents/test-writer.md`, and the driver with its prompt templates (`scripts/`)
 
 **What it represents:**
 The root directory where the pipeline writes its per-run working directories
@@ -127,8 +128,34 @@ notes, setup and usage guides.
 
 **If not applicable:** Your project keeps no living documentation. Remove Part B (Living
 documentation sync), Part C (Design-doc closure) and Part D (Audit log) from
-`agents/docs-writer.md`, and in `commands/forge.md` drop the post-docs-writer dispatcher and
-the `living docs:` and `design doc:` lines from the Final Summary.
+`agents/docs-writer.md`, drop the docs-sync gate the driver would otherwise raise after the
+docs-writer stage, and remove the `living docs:` and `design doc:` lines from the Final Summary.
+
+---
+
+### `{driver-script}`
+
+**Used in:** `commands/forge.md`
+
+**What it represents:**
+The path to `scripts/forge-driver.mjs` in your install layout. The driver owns all control flow —
+mode detection, stage sequencing, routing, escalation caps and the approval gates — so the
+command needs exactly one value from you: where the script actually lives.
+
+**Guidance:**
+Point at the copied file, relative to the project root. Copy the whole `scripts/` tree together,
+not the driver alone: it loads its per-stage prompt templates from `scripts/prompts/` relative to
+its own location, and a partial copy fails at the first stage.
+
+| Host | Example |
+|------|---------|
+| Claude Code | `.claude/scripts/forge-driver.mjs` |
+| CoPilot | `.github/scripts/forge-driver.mjs` |
+
+**Host permission:** Bash (or the host's shell tool) must be allowed to run `node {driver-script}`.
+`/forge` cannot start without it. Node.js is required — there is no LLM-driven routing fallback.
+
+**If not applicable:** never — this placeholder is mandatory.
 
 ---
 
@@ -184,12 +211,13 @@ Typical session with an LLM:
    - `n/a` — if the concept doesn't apply to your project
 
 3. **Have the LLM apply the values:**
-   Ask: *"Now search-replace every `{placeholder}` across all files under `.claude/`
-   with the value I gave you. For any `n/a`, remove the corresponding bullet or section
-   from the relevant agent files."*
+   Ask: *"Now search-replace every `{placeholder}` across all files under `.claude/` —
+   including `agents/`, `commands/` and `scripts/` (the driver and its prompt templates carry
+   the same tokens) — with the value I gave you. For any `n/a`, remove the corresponding
+   bullet or section from the relevant files."*
 
 4. **Review the results.** Spot-check that:
-   - Every `{...}` token is gone from agent files (except runtime tokens)
+   - Every `{...}` token is gone from agent, command and script files (except runtime tokens)
    - Removed sections make sense (no dangling references)
 
 5. **Optional:** If your project uses a different test layout, update the path template in

@@ -1,6 +1,6 @@
 ---
 name: design-doc
-description: Produce a design, planning, analysis, or architecture-decision document through a structured interview. Dispatches researcher subagents for codebase facts first, then interviews the user on every open fork with pros/cons and a recommendation, then writes a decision document to {docs-dir}/todo/ and stops. Use for "design doc", "planning doc", "analysis doc", "design proposal", "architecture decision", or when asked to think a change through before building it.
+description: Produce a design, planning, analysis, or architecture-decision document through a structured interview. Dispatches researcher subagents for codebase facts first, runs the explore-space skill to widen a vague idea, then interviews the user on every open fork with pros/cons and a recommendation, then writes a decision document to {docs-dir}/todo/ and stops. Use for "design doc", "planning doc", "analysis doc", "design proposal", "architecture decision", or when asked to think a change through before building it.
 ---
 
 # Design Doc
@@ -40,6 +40,21 @@ Dispatch shape — one specific, answerable question plus file hints:
 into the document's own prose — never paste raw researcher output. Never infer a
 reader or call site from a filename or module name; if it is not in a researcher
 response, it does not go in the document.
+
+## Step 1.5 — Divergent exploration (vague ideas only)
+
+Run `skill: explore-space` when any of its vagueness triggers fire — no file,
+symbol, or module named; no established pattern found; new subsystem or
+dependency class; 3+ interdependent forks ahead. A concrete idea skips this
+step entirely; do not make it pay exploration cost.
+
+Pass it the idea verbatim plus the Step 1 researcher output — it does not
+re-dispatch researchers. Its scored top-3 shortlist replaces the option space
+you would have invented in one pass: interview over the shortlist in Step 2,
+carry the winning direction into §2 `Decisions`, and carry every losing
+approach into its `rejected:` line with the rubric-based reason. The rubric
+and proposals live in `{workflow-dir}/explore-{ts}/`; link them from
+`## Related docs` if the topic will be revisited.
 
 ## Step 2 — Interview
 

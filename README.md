@@ -83,6 +83,8 @@ document it is not sure about.
        SKILL.md
       design-doc/
        SKILL.md
+      explore-space/
+       SKILL.md
       curate-learnings/
        SKILL.md
        references/
@@ -111,6 +113,8 @@ document it is not sure about.
 	     SKILL.md
      design-doc/
        SKILL.md
+     explore-space/
+       SKILL.md
      bootstrap.md          ← fill this in first
    ```
 
@@ -134,6 +138,7 @@ document it is not sure about.
 
 ```
 /design-doc "rework how jobs report progress"      ← optional, writes a design doc
+explore options for offline mode                   ← explore-space: scored top-3 for a vague idea
 /forge "add email notifications when a job finishes"
 /forge {docs-dir}/todo/my-feature.md
 /forge {workflow-dir}/run-20260516-125849
@@ -291,6 +296,8 @@ skills/
     SKILL.md        Skill used for interviewing
   design-doc/
     SKILL.md        optional Stage 0 — interviews, writes a decision document, stops
+  explore-space/
+    SKILL.md        ToT-lite — widens a vague idea into a scored top-3 shortlist
   curate-learnings/
     SKILL.md        prunes, merges and promotes lessons/memories from measured usage
     references/     verdict policy and usage-ledger format

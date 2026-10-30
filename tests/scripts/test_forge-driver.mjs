@@ -678,7 +678,8 @@ test('processAfterTestWriter: certainty sure, test_result pass -> invoke docs-wr
   const r = drive(['next', '--run', runDir]);
   assert.equal(r.json.action, 'invoke_agent');
   assert.equal(r.json.agent, 'docs-writer');
-  assert.match(r.json.task_prompt, /\{changelog-dir\}/, 'changelog-dir is intentionally left un-rendered (driver never supplies it)');
+  assert.match(r.json.task_prompt, /\{docs-dir\}\/changes/, 'changelog path is bootstrap-resolved via {docs-dir}/changes, not a driver var');
+  assert.doesNotMatch(r.json.task_prompt, /\{changelog-dir\}/, 'the removed {changelog-dir} placeholder must not reappear');
 });
 
 test('testwriter_unsure "Fix issue" always derives escalate_reason from narrative (not from a JSON field)', () => {

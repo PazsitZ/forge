@@ -67,7 +67,7 @@ keeps pipeline artifacts co-located with the agent config. Using a project-level
 ### `{docs-dir}`
 
 **Used in:** `commands/forge.md` (Stage 5 — Documentation), `agents/docs-writer.md`,
-`skills/design-doc/SKILL.md`
+`skills/design-doc/SKILL.md`, and the driver's prompt templates (`scripts/prompts/`)
 
 **What it represents:**
 The root directory for the project's own documentation — the single placeholder that

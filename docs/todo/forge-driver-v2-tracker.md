@@ -56,13 +56,33 @@ yes · `git diff master -- agents/` = dispatcher deletion only.
 
 | finding | evidence | lands in |
 |---|---|---|
-| **Template still names a deleted skill** — planner's first instruction is `skill: grill-me`, master ships `interview-me` | `scripts/prompts/planner-idea-first.md:1` | P0 AC-P0-5 (this *is* F13's mechanism, live) |
-| **Template uses an undefined placeholder** — `{changelog-dir}`, which master replaced with `{docs-dir}`; no bootstrap entry defines it, so installs render the literal token | `scripts/prompts/docs-writer.md:1` | P0 AC-P0-5 |
-| Templates never learned `{docs-dir}` / `{living-docs-dir}` at all | `grep -rln '{docs-dir}' scripts/` → empty | P0 template re-derivation |
+| ~~Template names a deleted skill~~ — **fixed 2026-10-30**: planner prompt now `skill: interview-me` | `scripts/prompts/planner-idea-first.md:1` | done (was F13 live) |
+| ~~Template uses an undefined placeholder~~ — **fixed 2026-10-30**: `{changelog-dir}` → `{docs-dir}/changes`, the same bootstrap-resolved mechanism as `{workflow-dir}`; the test that asserted the literal token now asserts the new path and forbids the old one | `scripts/prompts/docs-writer.md:1`, `tests/scripts/test_forge-driver.mjs:681` | done (was F13 live) |
+| **Still open** — docs-writer prompt covers only master's Part A (changelog); no `{living-docs-dir}`, design-doc closure, or `docs-updates.md` audit log | `grep -rln '{living-docs-dir}' scripts/` → empty | P0 AC-P0-5 re-derivation + P2 R9 |
 | `.gitignore` now ignores `assets/pipeline.py` and `docs/lessons/`, which **AC-P5-6 requires tracked** | `git status --ignored` shows `!! assets/pipeline.py`, `!! docs/lessons/` | P5 (or a small P4 rule change) |
 | v2 planning docs are tracked while sibling `docs/todo/*` files are ignored by master's `/docs/todo/` rule — inconsistent state | `docs/todo/20261022-*`, `paralell-coder.md`, `archive/` show `!!` | P5 hygiene decision |
 | `commands/forge-autopilot.md` is **untracked**, but AC-P0-7 says "mark it deprecated in its first five lines" — untracked cannot be marked | `git status` | P0: commit then stamp, or amend the AC |
 | `scripts/nightly/` remains untracked (AC-P4-10 requires editing `nightly-forge.sh`) | `git status` | P4: must be tracked before editing |
+
+### Step 0b — template drift fixes (done 2026-10-30)
+
+The two F13-class drifts were fixed directly rather than left for P0, since both are one-token
+changes with a passing test as proof. Full prompt re-derivation against master's prose stays in P0.
+
+| file | change |
+|---|---|
+| `scripts/prompts/planner-idea-first.md` | `skill: grill-me` → `skill: interview-me` |
+| `scripts/prompts/docs-writer.md` | `{changelog-dir}` → `{docs-dir}/changes` |
+| `bootstrap.md` | `{docs-dir}` "Used in" now names `scripts/prompts/` (true from now on) |
+| `tests/scripts/test_forge-driver.mjs` | was asserting `{changelog-dir}` survives "intentionally"; now asserts `{docs-dir}/changes` and forbids `{changelog-dir}` |
+
+**Why `{docs-dir}/changes` and not a driver variable:** the driver already passes bootstrap
+placeholders through untouched (`WORKFLOW_DIR = '{workflow-dir}'`, `forge-driver.mjs:6`), and
+bootstrap step 3 search-replaces every `{...}` token across `agents/`, `commands/` **and**
+`scripts/`. A driver var would duplicate that resolution in two places — the drift D2 exists to end.
+
+**Verified:** 81/81 tests pass · `grep grill-me\|changelog-dir` over `agents/ commands/ scripts/ skills/`
+is clean except master's own rename rationale in `skills/curate-learnings/references/LEDGER-FORMAT.md`.
 
 ## Execution model (from plan)
 

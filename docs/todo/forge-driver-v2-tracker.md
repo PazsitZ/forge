@@ -1,0 +1,204 @@
+---
+status: in-progress
+date: 2026-10-30
+tags: [tracker, workflow, orchestrator, forge-driver]
+source_doc: docs/todo/forge-driver-v2-plan.md
+---
+
+# v2 Tracker — script-driven orchestrator (take 2)
+
+Single file to open while executing. Each box is one **AC** (acceptance criterion); every
+AC maps 1:1 to a named `fake-host` scenario in `tests/scripts/acceptance/`. A phase merges
+to `master` only when **all** its ACs are green.
+
+## Status snapshot
+
+| item | state |
+|---|---|
+| Take 1 (C3) | committed on branch; 81 tests pass; **F1–F18 unfixed**, abandoned as WIP/buggy |
+| v2 design (D1–D15) | done — `docs/todo/forge-driver-v2-design.md` |
+| v2 plan (P0–P5) | done — `docs/todo/forge-driver-v2-plan.md` + `docs/todo/phases/` |
+| `scripts/forge/` modules (13) | **not started** |
+| `scripts/forge.json` | **not started** |
+| `tests/scripts/fake-host.mjs` harness | **not started** |
+| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **not started** |
+| `hooks/tool_guard.py` | **not started** |
+| branch vs `master` | 18 commits behind (fork `ff0e8e3`); P0 rebases |
+
+**Current position: P0 not started.** 0 / 69 ACs complete.
+
+## Execution model (from plan)
+
+- **P0–P2:** implemented by hand; the test harness is the arbiter.
+- **P3–P5:** each phase is itself a `/forge` run on the prior phase's output (doubles as
+  the D15 smoke-run evidence).
+- Risk-first ordering: the faults that killed take 1 (F1, F2, F3, F17) retire before any
+  nicety. The stage machine is repaired before it runs unattended.
+
+---
+
+## P0 — rebase + contract + module skeleton (manual)
+
+Goal: rebase onto `master`, land `contract.mjs` as single source of truth, verbatim module
+split, harness skeleton + golden parity. Decisions: D1, D2, D11, D15(partial).
+Closes: F18, template drift, H1. Depends: —.
+
+- [ ] AC-P0-1 — `git diff master -- agents/` empty apart from `agents/dispatcher.md` deletion
+- [ ] AC-P0-2 — ideal run + 4 variations match pre-split golden transcripts byte-for-byte
+- [ ] AC-P0-3 — no gate id / stage / option / enum literal in driver source outside `contract.mjs`
+- [ ] AC-P0-4 — each `agents/*.md` documents every handoff field + section `contract.mjs` declares
+- [ ] AC-P0-5 — each of 12 templates renders with zero leftover `{token}`; names only contract artifacts
+- [ ] AC-P0-6 — `node --test tests/scripts/` exits 0 (discovery fixed), legacy 81 + new suite
+- [ ] AC-P0-7 — `forge-autopilot.md` marked deprecated in first 5 lines; `dispatcher.md` gone
+- [ ] AC-P0-8 — `bootstrap.md` documents module dir, config file, and the copy step
+
+**Phase gate:** all 8 green → merge.
+
+## P1 — never die (manual)
+
+Goal: bare-JSON handoffs, recovery ladder, fingerprints, stdin answers, free-text
+interpretation, filesystem mode detection. Decisions: D3, D4, D6, D13.
+Closes: **F17**, F1, F2, F3, F8, F9, F10, H2, H7. Depends: P0.
+
+- [ ] AC-P1-1 — bare JSON + `---` parses; fenced block still parses; chosen form reported
+- [ ] AC-P1-2 — `agent` field mismatch = defect: same agent re-invoked, routing does not move
+- [ ] AC-P1-3 — `test_result: PASSED/passed` → `pass`; missing `certainty` opens gate; `maybe` = defect
+- [ ] AC-P1-4 — expected handoff absent → `invoke_agent` same stage + correction note, `retries`++, exit 0
+- [ ] AC-P1-5 — after `Revise`, `next` with unchanged `planner.md` re-invokes planner; no stale plan
+- [ ] AC-P1-6 — two `next` with nothing new → second returns `wait`, state unchanged
+- [ ] AC-P1-7 — `next` while awaiting answer, no stdin → re-emits byte-identical question + note
+- [ ] AC-P1-8 — `looks good, go ahead` → `Approve` at `plan_approval`; action carries interpretation
+- [ ] AC-P1-9 — `2` selects 2nd option; `proceed anyway` @ `coder_unsure`; `abort` @ `review_approval`
+- [ ] AC-P1-10 — multi-line answer with `"`, `` ` ``, `$(`, newline arrives verbatim; no command executes
+- [ ] AC-P1-11 — 3 invalid handoffs for one stage → `agent_output_invalid` + Retry/Proceed/Abort
+- [ ] AC-P1-12 — existing dir resumes; `.md` → doc-first; missing path → `mode_ambiguous`, no dir; text → idea-first
+- [ ] AC-P1-13 — truncated state JSON → `error` naming path + run dir; normal writes leave no `.tmp`
+- [ ] AC-P1-14 — across 8 protocol slips no call returns `error`/exit 1; actions ∈ invoke_agent/ask_user/wait
+
+**Phase gate:** all 14 green → merge.
+
+## P2 — correctness (manual)
+
+Goal: per-stage validators, certainty override, plan validation, docs-writer A–D +
+`docs_sync`, artifacts at gates, resume. Decisions: D5, D7.
+Closes: F4, F5, F6, F14, H4. Depends: P1.
+
+- [ ] AC-P2-1 — `plan.md` missing `## Reachability` → problems + `certainty_override: sure->unsure`
+- [ ] AC-P2-2 — Reachability verdict `no` = defect naming the row; blocks `sure`
+- [ ] AC-P2-3 — `[BLOCKING]` open question flagged in digest; `Approve` works; trail records it
+- [ ] AC-P2-4 — `planner.md` with no `- researcher:` bullet = defect in digest
+- [ ] AC-P2-5 — after validation failure, `Revise` prompt has `## Validator findings` + user correction
+- [ ] AC-P2-6 — qa `certainty: sure` + empty findings → re-invoke once, then gate with defect list
+- [ ] AC-P2-7 — `review_approval` carries `present_first` → `review-findings.md` + digest w/ verdict
+- [ ] AC-P2-8 — `test_result: fail` + source cause → `coder-fix-testbug` with non-empty reason
+- [ ] AC-P2-9 — docs `certainty: dont-know` → `docs_sync` (Apply/Skip/Abort); not `done`
+- [ ] AC-P2-10 — `Apply` re-invokes docs-writer with pending list; clean 2nd handoff → `done`
+- [ ] AC-P2-11 — `Skip` → `done`; summary lists skipped docs under pending
+- [ ] AC-P2-12 — `done` summary: files, test result, changelog, living docs applied+pending, design doc, log list
+- [ ] AC-P2-13 — resume completed run → summary, no agent re-invoke
+- [ ] AC-P2-14 — resume dir whose newest artifact is `docs-writer.md` → reconstruct `docs_sync`
+- [ ] AC-P2-15 — each gate's resumed question + digest byte-identical to live (incl. validator override)
+
+**Phase gate:** all 15 green → merge.
+
+## P3 — legibility + bounded (vehicle: `/forge` run)
+
+Goal: per-cause ledger, `events.jsonl`, state v2, `status` verb. Decision: D8.
+Closes: F7, F11. Depends: P2.
+
+- [ ] AC-P3-1 — 2 clarify + 2 review-fix + 2 test-fix → no cap; ledger `{coder_clarify:2, coder_review_fix:2, coder_test_fix:2}`
+- [ ] AC-P3-2 — 3rd `plan_approval` `Revise` → `rework_cap` cause `planner_revise`, count 3, cap 3
+- [ ] AC-P3-3 — `Retry` zeroes only that cause; different cause keeps budget; `Proceed anyway` recorded
+- [ ] AC-P3-4 — ideal run `events.jsonl` = one line per action, in order, R-P3-5 keys, ends with `done`
+- [ ] AC-P3-5 — gate answer line: raw text + interpretation + resolved route
+- [ ] AC-P3-6 — rejected handoff + validator override each appear with defect lists
+- [ ] AC-P3-7 — `status` mid-run: stage, awaiting, live gate + artifact path, ledger, next cmd; exit 0, state unchanged
+- [ ] AC-P3-8 — `status` on completed run → `done` + summary pointer, no re-invoke
+- [ ] AC-P3-9 — state without `version: 2` refused (path, found, required, resume escape); file unchanged
+- [ ] AC-P3-10 — resume at cap gate = identical question/cause/count/options as live
+- [ ] AC-P3-11 — resume appends to `events.jsonl`; prior lines unchanged, count only grows
+
+**Phase gate:** all 11 green (run via `/forge`) → merge.
+
+## P4 — unattended + config (vehicle: `/forge` run)
+
+Goal: `--policy auto`, nightly retarget, `tool_guard.py`, `forge.json`, `doctor`.
+Decisions: D9, D10. Closes: F12, F13, F15, F16, H5, H8. Depends: P3.
+
+- [ ] AC-P4-1 — no `--policy` = identical to P3; payload shows `policy: human` + auto preview
+- [ ] AC-P4-2 — `--policy auto`, all `sure`, clean validators → `done`, zero `ask_user`, zero re-invokes
+- [ ] AC-P4-3 — findings at `review_approval` → exactly one `Fix` send-back; again → `abort`
+- [ ] AC-P4-4 — `[BLOCKING]` plan aborts before coder invoke, names item; `[VERIFY]` alone does not abort
+- [ ] AC-P4-5 — `coder_unsure`/`coder_user_fix`/`agent_output_invalid`/`rework_cap` abort under auto; unknown id aborts (no default)
+- [ ] AC-P4-6 — `docs_sync` resolved by policy; resolution recorded in `events.jsonl`; matches R-P4-2
+- [ ] AC-P4-7 — config resolved from driver location regardless of cwd; `{placeholder}` fails at startup; `FORGE_WORKFLOW_DIR` overrides; nothing created before validation
+- [ ] AC-P4-8 — `doctor` on healthy install exits 0, lists each check
+- [ ] AC-P4-9 — `doctor` on broken install exits 1, names every failure; `start` refuses, no run dir
+- [ ] AC-P4-10 — no file references `forge-legacy-autopilot`/`gate.sh`/`forge-autopilot`; nightly drives `--policy auto`; `report.py` renders a harness run
+- [ ] AC-P4-11 — `hooks/tool_guard.py` tracked, is the path `nightly-settings.json` points at, blocks dangerous cmds, allows safe ones
+- [ ] AC-P4-12 — identical inputs: `human` and `auto` action sequences identical except at gate resolution
+
+**Phase gate:** all 12 green (run via `/forge`) → merge.
+
+## P5 — second host + hygiene (vehicle: `/forge` run)
+
+Goal: pi template, README/diagram/skills, `examples/`, `.gitignore`. Decisions: D12, D14.
+Closes: F13 remainder. Depends: P4.
+
+- [ ] AC-P5-1 — two executor templates declare same verbs/actions/answer mechanics; a one-host-only action fails
+- [ ] AC-P5-2 — real pi run reaches `done` (or deliberate gate stop); transcript + run dir committed; actions match `contract.mjs`
+- [ ] AC-P5-3 — every verb/flag/placeholder in README, `forge.md`, `bootstrap.md` resolves vs `contract.mjs` / tree
+- [ ] AC-P5-4 — no tracked file outside `docs/changelog/` references `dispatcher`/`grill-me`/`forge-autopilot`/`gate.sh`/`{changelog-dir}`
+- [ ] AC-P5-5 — committed `assets/*.svg` byte-identical to fresh `assets/pipeline.py` render from `contract.mjs`; no dispatcher node
+- [ ] AC-P5-6 — after ideal harness run, `git status --porcelain docs/` empty; `docs/lessons/`, guide, `assets/` tracked
+- [ ] AC-P5-7 — exactly one tracked example run: `plan.md`, stage handoffs, `events.jsonl`, state `version:2`, no consumer paths
+- [ ] AC-P5-8 — every skill referenced exists at `skills/<name>/SKILL.md` (exact case); `bootstrap.md` installs it
+- [ ] AC-P5-9 — `forge.md` host checklist = one item per `doctor` check; `doctor --json` names each
+
+**Phase gate:** all 9 green (run via `/forge`) → merge. Ship it.
+
+---
+
+## Fault closure matrix
+
+Which phase retires which take-1 fault (F1–F18 from the design doc).
+
+| fault | summary | closed by |
+|---|---|---|
+| F17 | driver can't parse bare-JSON handoffs its own agents write | **P1** |
+| F1 | every protocol slip fatal (`error` + exit 1) | P1 |
+| F2 | free-text gate answers rejected | P1 |
+| F3 | stale handoffs accepted, rework skipped | P1 |
+| F8 | mode detection is string-shape only | P1 |
+| F9 | handoff parser ignores `agent` + enums | P1 |
+| F10 | user text via `--user-response` breaks/executes | P1 |
+| F4 | gates carry no artifact to approve | P2 |
+| F5 | resume broken (docs-writer missing from scan) | P2 |
+| F6 | docs-writer handoff ignored → straight to `done` | P2 |
+| F14 | no plan-contract validation step | P2 |
+| F7 | escalation counters conflated; cap 2 not 3 | P3 |
+| F11 | no observability / append-only record | P3 |
+| F12 | two pipelines, neither wired | P4 |
+| F13 | install drift (placeholders, skills, README) | P4 + P5 |
+| F15 | `start` creates run dir before validating | P4 |
+| F16 | nightly safety net (`tool_guard.py`) unshipped | P4 |
+| F18 | branch 3 months behind master (templates stale) | P0 |
+
+## Open [VERIFY] questions (from plan)
+
+- [ ] Node floor for the shipped driver (`fs.cpSync`, `--test` discovery, `structuredClone`
+      differ across 18/20/22). Confirm in P0; record in `bootstrap.md`.
+- [ ] pi's exact subagent dispatch payload (tool name, `agentScope` placement, who writes the
+      log) for the P5 pi template. Record in `docs/pi-agentic-pipeline-guide.md`.
+- [ ] Does `scripts/nightly/report.py` read any summary field P2 renames? Align with `contract.mjs` in P4.
+- [ ] How many send-backs should `auto` allow per gate (one, as `gate.sh` does)? Confirm from
+      first week of nightly usage via `events.jsonl` counts.
+- [ ] Is `docs/workflow/run-20260723-135841/` usable as the `examples/` artifact, or must it be
+      re-recorded in P5 (it predates `events.jsonl`)?
+
+## Related
+
+- `docs/todo/forge-driver-v2-design.md` — binding decisions D1–D15
+- `docs/todo/forge-driver-v2-plan.md` — ordered plan, hazards, SC-* stage contracts
+- `docs/todo/phases/` — per-phase ordered steps
+- `docs/todo/forge-driver-v2-test-plan.md` — **how this is tested**

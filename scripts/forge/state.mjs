@@ -83,6 +83,24 @@ export function seedState(ts, runDir, mode, args, currentStage, expectedHandoff)
     pending_template: null,
     pending_vars: {},
     history: [],
+
+    // R-P1-4: one entry per stage written at invoke time, holding that stage's
+    // handoff fingerprint. This is what makes "the file exists" a usable
+    // acceptance test instead of a lie after the first round.
+    invocations: {},
+    // D3: consecutive rejected handoffs per stage, reset on acceptance. A
+    // global counter would let one stage spend another stage's budget.
+    retries: {},
+    // R-P1-5: how many times the pending action has been re-emitted with
+    // nothing new. The second repeat becomes `wait`.
+    repeat_count: 0,
+    // The last action handed to the host, kept verbatim so a slip returns the
+    // same bytes instead of a regeneration.
+    pending_action: null,
+    // R-P1-3: the defect block appended to this stage's next invoke.
+    pending_correction: null,
+    // Defects accumulated across retries, for the gate shown at the cap.
+    last_defects: null,
   };
 }
 

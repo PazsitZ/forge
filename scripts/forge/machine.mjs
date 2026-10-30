@@ -10,10 +10,14 @@ import {
   AFTER_PLANNER,
   AWAITING,
   CERTAINTY,
+  CORRECTION_HEADING,
   GATES,
   GATE_ID,
   HANDOFF_FILE,
+  MODE,
   OPTION,
+  RETRY_CAP,
+  STAGE_DEFAULT_TEMPLATE,
   STAGES,
   STATUS,
   SUMMARY_LOG_FILES,
@@ -21,23 +25,42 @@ import {
   TEMPLATES,
   TEST_RESULT,
 } from './contract.mjs';
-import { deriveConcernFromHandoff, readHandoffJson } from './handoff.mjs';
+import { deriveConcernFromHandoff, fingerprint, parseHandoff, readHandoffJson } from './handoff.mjs';
 import { loadTemplate, renderTemplate } from './render.mjs';
-import { DriverError } from './util.mjs';
+import { DriverError, nowIso } from './util.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+
+// R-P1-3: the correction rides at the END of the same rendered prompt, so a
+// retry costs one appended block rather than a second template per stage.
+function correctionBlock(text) {
+  if (!text) return '';
+  return `\n\n${CORRECTION_HEADING}\n\nYour previous handoff was rejected:\n${text}\n\nCorrect it and write the handoff file again. Do not restart the work.`;
+}
 
 export function invokeAgent(state, agent, templateName, vars) {
   const template = loadTemplate(templateName);
   const renderVars = { run_dir: state.run_dir, ts: state.ts, args: state.args, ...vars };
-  const rendered = renderTemplate(template, renderVars);
+  const rendered = renderTemplate(template, renderVars) + correctionBlock(state.pending_correction);
   state.current_stage = agent;
   state.awaiting = AWAITING.AGENT_HANDOFF;
   state.expected_handoff = HANDOFF_FILE[agent];
   state.gate = null;
   state.pending_template = templateName;
   state.pending_vars = vars;
-  return { action: ACTIONS.INVOKE_AGENT, agent, task_prompt: rendered, run_dir: state.run_dir };
+
+  // R-P1-4: record the target file's fingerprint *before* the agent runs, so
+  // "did this invocation produce the file I am reading?" stays decidable. A
+  // missing file records null, which any real handoff differs from.
+  state.invocations = state.invocations || {};
+  state.invocations[agent] = { fingerprint: fingerprint(path.join(state.run_dir, HANDOFF_FILE[agent])), at: nowIso() };
+
+  state.repeat_count = 0;
+  state.last_defects = state.last_defects || null;
+
+  const action = { action: ACTIONS.INVOKE_AGENT, agent, task_prompt: rendered, run_dir: state.run_dir };
+  state.pending_action = action;
+  return action;
 }
 
 export function askUser(state, gateName, question) {
@@ -47,9 +70,106 @@ export function askUser(state, gateName, question) {
   state.awaiting = AWAITING.USER_RESPONSE;
   state.gate = gateName;
   state.expected_handoff = null;
+  state.repeat_count = 0;
   const action = { action: ACTIONS.ASK_USER, header: gate.header, question: question || gate.genericQuestion, options: gate.options };
   if (gate.followUp) action.follow_up = gate.followUp;
+  // R-P1-5: a slip re-emits the pending action *unchanged*. Keeping the bytes
+  // here is what makes "unchanged" mean identical rather than "regenerated and
+  // hopefully the same" — the question is rebuilt from handoff content elsewhere.
+  state.pending_action = action;
   return action;
+}
+
+// ---- recovery ladder (D3) -------------------------------------------------
+
+// One rung below asking the user: re-invoke the same stage with the exact
+// defects named. `last_defects` accumulates so the gate shown at the cap lists
+// everything the agent was told and still did not fix.
+export function rejectHandoff(state, stage, defects, payload) {
+  state.retries = state.retries || {};
+  const prior = state.last_defects && state.last_defects.stage === stage ? state.last_defects.list : [];
+  const list = [...prior];
+  for (const d of defects) if (!list.includes(d)) list.push(d);
+  state.last_defects = { stage, list };
+  // Keep the closest thing to a payload: if the user overrides the cap, the
+  // stage still has something to route on.
+  if (payload) state.last_payload = payload;
+
+  const count = (state.retries[stage] || 0) + 1;
+  state.retries[stage] = count;
+
+  if (count >= RETRY_CAP) {
+    return askUser(
+      state,
+      GATE_ID.agent_output_invalid,
+      `${list.length} problem(s) with the ${stage} handoff after ${count} attempts:\n${list.map((d) => `- ${d}`).join('\n')}\nHow would you like to proceed?`
+    );
+  }
+
+  state.pending_correction = list.map((d) => `- ${d}`).join('\n');
+  const action = invokeAgent(state, stage, retryTemplate(state, stage), state.pending_vars || {});
+  action.note = `Handoff from ${stage} rejected (${count}/${RETRY_CAP} attempts on this stage); re-invoked with the defects listed under "${CORRECTION_HEADING}".`;
+  return action;
+}
+
+// The top rung: repeating a slip adds nothing, so say so and stop without
+// touching state.
+export function reEmitPending(state, note) {
+  // What the host must supply, derived rather than passed: a caller that forgets
+  // the argument would otherwise emit "Still waiting for: undefined".
+  const waitingFor =
+    state.pending_action?.waiting_for ||
+    (state.gate
+      ? `user answer at the ${GATES[state.gate]?.header || state.gate} gate`
+      : state.expected_handoff
+        ? `${state.expected_handoff} from ${state.current_stage}`
+        : 'the host to act');
+  const prior = state.repeat_count || 0;
+  // The second slip leaves state exactly as the first left it: `wait` reports,
+  // it does not churn the run.
+  if (prior >= 1) {
+    return {
+      action: ACTIONS.WAIT,
+      note: `Nothing new has happened since the last call, so the pending action was not repeated. Still waiting for: ${waitingFor}.`,
+      waiting_for: waitingFor,
+      run_dir: state.run_dir,
+    };
+  }
+  state.repeat_count = prior + 1;
+  if (state.pending_action) return { ...state.pending_action, note };
+  // State written by hand, or by a version that predates snapshots: rebuild from
+  // the contract instead of failing.
+  if (state.awaiting === AWAITING.USER_RESPONSE && GATES[state.gate]) return { ...askUser(state, state.gate), note };
+  if (state.awaiting === AWAITING.AGENT_HANDOFF && state.pending_template) {
+    return { ...reRenderPendingInvoke(state), note };
+  }
+  return {
+    action: ACTIONS.WAIT,
+    note,
+    waiting_for: waitingFor,
+    run_dir: state.run_dir,
+  };
+}
+
+// The template for a retry is the one the stage was invoked with, so the agent
+// sees the same task plus the defects and nothing else. State written by hand
+// (or seeded before any invoke) carries no record, which is what
+// STAGE_DEFAULT_TEMPLATE is for.
+function retryTemplate(state, stage) {
+  if (state.pending_template) return state.pending_template;
+  if (stage === STAGES.PLANNER) {
+    return state.mode === MODE.DOC_FIRST ? TEMPLATES.PLANNER_DOC_FIRST : TEMPLATES.PLANNER_IDEA_FIRST;
+  }
+  return STAGE_DEFAULT_TEMPLATE[stage];
+}
+
+export function acceptHandoff(state, stage) {
+  state.retries = state.retries || {};
+  state.retries[stage] = 0;
+  state.repeat_count = 0;
+  state.pending_correction = null;
+  state.last_payload = null;
+  if (state.last_defects && state.last_defects.stage === stage) state.last_defects = null;
 }
 
 // Gate DATA lives in contract.mjs; what stays here is the routing each option
@@ -115,6 +235,25 @@ export const GATE_HANDLERS = {
   [GATE_ID.testwriter_cap](state, option) {
     if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.DOCS_WRITER, TEMPLATES.DOCS_WRITER, {});
     return { action: ACTIONS.ABORT, reason: 'pipeline aborted (test-writer fix cap reached).' };
+  },
+  [GATE_ID.agent_output_invalid](state, option) {
+    const stage = state.current_stage;
+    if (option === OPTION.RETRY) {
+      state.retries = state.retries || {};
+      state.retries[stage] = 0;
+      state.pending_correction = ((state.last_defects && state.last_defects.list) || []).map((d) => `- ${d}`).join('\n');
+      return invokeAgent(state, stage, retryTemplate(state, stage), state.pending_vars || {});
+    }
+    if (option === OPTION.PROCEED_ANYWAY) {
+      // The user outranks the contract: advance on the best payload available.
+      state.last_defects = null;
+      state.retries[stage] = 0;
+      // The read is not re-validated here: that is what the user just overrode.
+      const read = parseHandoff(path.join(state.run_dir, HANDOFF_FILE[stage]));
+      const best = { status: STATUS.DONE, certainty: CERTAINTY.SURE, ...(state.last_payload || read.payload || {}) };
+      return routeAfterStage(state, stage, best);
+    }
+    return { action: ACTIONS.ABORT, reason: `pipeline aborted: ${stage} handoff stayed invalid after ${RETRY_CAP} attempts.` };
   },
   [GATE_ID.testwriter_unsure](state, option) {
     if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.DOCS_WRITER, TEMPLATES.DOCS_WRITER, {});
@@ -265,8 +404,12 @@ export function composeSummary(state) {
 }
 
 export function reRenderPendingInvoke(state) {
-  const template = loadTemplate(state.pending_template);
+  const template = loadTemplate(retryTemplate(state, state.current_stage));
   const renderVars = { run_dir: state.run_dir, ts: state.ts, args: state.args, ...(state.pending_vars || {}) };
-  const rendered = renderTemplate(template, renderVars);
-  return { action: ACTIONS.INVOKE_AGENT, agent: state.current_stage, task_prompt: rendered, run_dir: state.run_dir };
+  // The correction survives a resume: a rejected handoff stays rejected just
+  // because the driver was restarted between the invoke and the agent's write.
+  const rendered = renderTemplate(template, renderVars) + correctionBlock(state.pending_correction);
+  const action = { action: ACTIONS.INVOKE_AGENT, agent: state.current_stage, task_prompt: rendered, run_dir: state.run_dir };
+  state.pending_action = action;
+  return action;
 }

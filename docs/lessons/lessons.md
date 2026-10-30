@@ -7,3 +7,4 @@
 - 2026-08-06 — [key intake rules to signals, not modes](2026-08-06-key-intake-rules-to-signals-not-modes.md) — a contract for a structured input must fire on signals in the document, or the path silently stops accepting unstructured input.
 - 2026-10-30 — [force the merge side, don't trust the conflict list](2026-10-30-force-merge-side-dont-trust-conflict-list.md) — files that auto-merge silently blend both sides; `git checkout <side> -- <path>` then prove with `git diff --cached <side> -- <path>`.
 - 2026-10-30 — [`git add -A <dir>` sweeps the user's untracked files](2026-10-30-git-add-all-sweeps-untracked-user-files.md) — the `??` lines disappearing reads as clean, not captured; stage explicit paths and check `git diff --cached --name-status`.
+- 2026-10-30 — [a failed multi-edit call applies none of its edits](2026-10-30-failed-multi-edit-applies-none.md) — the error names one index, the rejection covers all; re-read the file before reasoning about behavior.

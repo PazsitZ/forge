@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { handoffPayload } from './fake-host.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..', '..');
@@ -84,7 +85,10 @@ function writeState(runDir, overrides = {}) {
 
 /** Writes `<runDir>/<stage>.md` with a fenced ```json front-matter block plus optional `## heading` sections. */
 function writeHandoff(runDir, stage, frontMatter, sections = {}) {
-  const fm = '```json\n' + JSON.stringify(frontMatter, null, 2) + '\n```';
+  // Fixtures carry only what each test is about; the rest of the contract-
+  // required fields come from handoffPayload so that P1's schema validation
+  // rejects the thing under test and nothing else. `certainty` is never filled.
+  const fm = '```json\n' + JSON.stringify(handoffPayload(stage, frontMatter || {}), null, 2) + '\n```';
   let body = fm + '\n\n---\n\n';
   for (const [heading, text] of Object.entries(sections)) {
     body += `## ${heading}\n${text}\n\n`;
@@ -142,63 +146,44 @@ test('next --run pointing at a dir with no state file -> error action', () => {
   assert.match(r.json.error, /no state file found/);
 });
 
-test('--user-response with an explicit empty string still counts as "provided" (distinct error from missing flag)', () => {
-  const runDir = freshDir();
-  writeState(runDir, {
-    current_stage: 'coder',
-    awaiting: 'user_response',
-    gate: 'coder_unsure',
-    expected_handoff: null,
-  });
-  const r = drive(['next', '--run', runDir, '--user-response', '']);
-  assert.equal(r.status, 1);
-  assert.equal(r.json.action, 'error');
-  // Must NOT be the "required" error (flag was present) — must be the downstream
-  // "unrecognized response" error (empty string does not match any gate option).
-  assert.doesNotMatch(r.json.error, /is required while awaiting/);
-  assert.match(r.json.error, /unrecognized response/);
-});
+// Deleted: four tests that pinned gate slips as fatal — "explicit empty string
+// still counts as provided", "bare --user-response flag ... graceful error",
+// "--user-response omitted -> error", "unrecognized response ... error listing
+// valid options". R-P1-5 and R-P1-7 (AC-P1-5, AC-P1-8) make every one of those
+// a re-emit instead of an `error`, which is the difference between a nightly run
+// finishing and a nightly run dying on a malformed answer. The replacement keeps
+// the CLI-level coverage the four existed to provide.
+test('a slip at an open gate never dies: missing, empty, bare-flag and unmatchable answers all re-emit the gate', () => {
+  const slips = [
+    [],
+    ['--user-response', ''],
+    ['--user-response'],
+    ['--user-response', '   '],
+  ];
+  for (const slip of slips) {
+    const runDir = freshDir();
+    writeState(runDir, {
+      current_stage: 'coder',
+      awaiting: 'user_response',
+      gate: 'coder_unsure',
+      expected_handoff: null,
+    });
+    const r = drive(['next', ...slip, '--run', runDir]);
+    assert.equal(r.status, 0, `slip ${JSON.stringify(slip)} must exit 0, got: ${r.stdout}`);
+    assert.equal(r.json.action, 'ask_user', `slip ${JSON.stringify(slip)} must re-emit, got: ${r.stdout}`);
+    assert.deepEqual(r.json.options, ['Go back to planner', 'Proceed anyway', 'Clarify']);
+    assert.ok(r.json.note, `a re-emitted gate says why (${JSON.stringify(slip)})`);
+  }
 
-test('bare --user-response flag with no value at all -> graceful error, no process crash', () => {
-  const runDir = freshDir();
-  writeState(runDir, {
-    current_stage: 'coder',
-    awaiting: 'user_response',
-    gate: 'coder_unsure',
-    expected_handoff: null,
-  });
-  const r = drive(['next', '--run', runDir, '--user-response']);
-  assert.equal(r.status, 1);
-  assert.equal(r.json.action, 'error');
-  assert.equal(typeof r.json.error, 'string');
-  assert.ok(r.json.error.length > 0);
-});
-
-test('next while awaiting user_response but --user-response omitted -> error', () => {
-  const runDir = freshDir();
-  writeState(runDir, {
-    current_stage: 'coder',
-    awaiting: 'user_response',
-    gate: 'coder_unsure',
-    expected_handoff: null,
-  });
-  const r = drive(['next', '--run', runDir]);
-  assert.equal(r.status, 1);
-  assert.match(r.json.error, /--user-response is required while awaiting/);
-});
-
-test('unrecognized response text for a gate\'s options -> error listing valid options', () => {
-  const runDir = freshDir();
-  writeState(runDir, {
-    current_stage: 'coder',
-    awaiting: 'user_response',
-    gate: 'coder_unsure',
-    expected_handoff: null,
-  });
-  const r = drive(['next', '--run', runDir, '--user-response', 'Do a barrel roll']);
-  assert.equal(r.status, 1);
-  assert.match(r.json.error, /unrecognized response/);
-  assert.match(r.json.error, /Go back to planner, Proceed anyway, Clarify/);
+  // Free text is not a slip: R-P1-7 sends it down the gate's rework branch and
+  // says so in `interpretation`.
+  const typed = freshDir();
+  writeState(typed, { current_stage: 'coder', awaiting: 'user_response', gate: 'coder_unsure', expected_handoff: null });
+  const r2 = drive(['next', '--user-response', 'Do a barrel roll', '--run', typed]);
+  assert.equal(r2.status, 0);
+  assert.equal(r2.json.action, 'invoke_agent');
+  assert.match(r2.json.task_prompt, /Do a barrel roll/);
+  assert.match(r2.json.interpretation, /Clarify/);
 });
 
 test('unknown gate recorded in state (doNext path) -> error "unknown gate ... in state"', () => {
@@ -240,8 +225,14 @@ test('idea-first mode: plain task text, no run dir, no leading slash, no .md suf
   assert.deepEqual(state.escalations, { planner: 0, coder: 0, 'qa-reviewer': 0, 'test-writer': 0 });
 });
 
-test('doc-first mode: --args ends in .md (no leading slash)', () => {
+// R-P1-9 (AC-P1-12) replaced three string-heuristic mode tests — ".md suffix",
+// "leading separator", "/run- substring wins" — with filesystem checks. A path
+// that does not exist is no longer doc-first: it is a question. The three
+// replacements create what they name.
+test('doc-first mode: a .md file that exists, named by relative path', () => {
   const cwd = freshDir();
+  fs.mkdirSync(path.join(cwd, 'docs/todo'), { recursive: true });
+  fs.writeFileSync(path.join(cwd, 'docs/todo/some-plan.md'), '# plan\n', 'utf8');
   const r = drive(['start', '--args', 'docs/todo/some-plan.md'], { cwd });
   assert.equal(r.json.action, 'invoke_agent');
   assert.equal(r.json.agent, 'planner');
@@ -250,22 +241,36 @@ test('doc-first mode: --args ends in .md (no leading slash)', () => {
   assert.equal(readState(runDir).mode, 'doc-first');
 });
 
-test('doc-first mode: --args begins with a path separator (no .md suffix)', () => {
+test('a non-existent path opens mode_ambiguous instead of inventing a doc-first run', () => {
   const cwd = freshDir();
   const r = drive(['start', '--args', '/abs/path/to/notes'], { cwd });
+  assert.equal(r.status, 0);
+  assert.equal(r.json.action, 'ask_user');
+  assert.equal(r.json.gate, 'mode_ambiguous');
+  assert.deepEqual(r.json.options, ['Treat as an idea', 'Abort']);
+  // The whole point: nothing was created to be wrong.
+  assert.equal(fs.existsSync(path.join(cwd, '{workflow-dir}')), false, 'mode_ambiguous creates no run directory');
+});
+
+test('doc-first mode: an existing .md named by absolute path', () => {
+  const cwd = freshDir();
+  const spec = path.join(cwd, 'notes.md');
+  fs.writeFileSync(spec, '# notes\n', 'utf8');
+  const r = drive(['start', '--args', spec], { cwd });
   assert.equal(r.json.action, 'invoke_agent');
   assert.match(r.json.task_prompt, /doc-first mode/);
 });
 
-test('mode ordering: "/run-" substring wins even when the arg also ends in .md (first match wins)', () => {
+test('mode ordering: an existing directory wins as resume even when its name ends in .md', () => {
   const cwd = freshDir();
-  const bogusRunDir = 'somewhere/run-20260101-120000.md';
-  const r = drive(['start', '--args', bogusRunDir], { cwd });
-  // Resolves as resume, not doc-first: no new run dir created, and since the
-  // literal path doesn't exist as a real directory, resume finds nothing.
+  const runDirLike = path.join(cwd, 'somewhere', 'run-20260101-120000.md');
+  fs.mkdirSync(runDirLike, { recursive: true });
+  const r = drive(['start', '--args', runDirLike], { cwd });
   assert.equal(r.json.action, 'abort');
   assert.match(r.json.reason, /no completed steps found/);
-  assert.ok(r.json.reason.includes(bogusRunDir));
+  // Resume, not doc-first: the directory check runs before the extension check,
+  // and an empty directory has no artifacts to route on.
+  assert.ok(r.json.reason.includes(runDirLike));
   assert.equal(fs.existsSync(path.join(cwd, '{workflow-dir}')), false);
 });
 
@@ -331,7 +336,9 @@ test('shared escalations.coder budget: one Clarify bounce + two Fix bounces exha
   assert.equal(readState(runDir).escalations.coder, 2);
 
   // Coder applies the fix and is certain again -> qa-reviewer -> unsure again -> review_approval.
-  writeHandoff(runDir, 'coder', { status: 'done', certainty: 'sure' }, {});
+  // The narrative differs from the first certain handoff on purpose: identical
+  // bytes would be the artifact the previous round already consumed (R-P1-4).
+  writeHandoff(runDir, 'coder', { status: 'done', certainty: 'sure' }, { 'why-handover': 'fix #1 applied' });
   r = drive(['next', '--run', runDir]);
   assert.equal(r.json.agent, 'qa-reviewer');
   writeHandoff(runDir, 'qa-reviewer', { status: 'done', certainty: 'unsure' }, { 'why-handover': 'risk #2' });
@@ -736,27 +743,36 @@ test('docs-writer handoff with no upstream handoffs present -> graceful defaults
 // Malformed / missing handoffs (doNext agent_handoff path)
 // ===========================================================================
 
-test('expected handoff file missing -> error action', () => {
+// Deleted: "expected handoff file missing -> error action". R-P1-4 (AC-P1-4)
+// replaces it: an absent handoff re-invokes the stage with a correction instead
+// of ending the run. Covered by p1_handoff_absent_recovers.
+test('expected handoff file missing -> re-invoke the same stage, exit 0, no error action', () => {
   const runDir = freshDir();
   writeState(runDir, { current_stage: 'coder', awaiting: 'agent_handoff', expected_handoff: 'coder.md' });
   const r = drive(['next', '--run', runDir]);
-  assert.equal(r.status, 1);
-  assert.equal(r.json.action, 'error');
-  assert.match(r.json.error, /could not read\/parse handoff/);
+  assert.equal(r.status, 0);
+  assert.equal(r.json.action, 'invoke_agent');
+  assert.equal(r.json.agent, 'coder');
+  assert.match(r.json.task_prompt, /Correction required/);
+  assert.match(r.json.task_prompt, /was not written/);
 });
 
 // Deleted: "expected handoff file has no fenced json block -> error action".
 // It pinned F17 — a handoff with no fenced block was fatal. Replaced by
 // p1_handoff_bare_form (AC-P1-1), which asserts that exact shape parses.
 
-test('expected handoff file has unparsable json in the fenced block -> error action', () => {
+// Deleted: "unparsable json in the fenced block -> error action". AC-P1-3 makes
+// an unparsable handoff a defect reported to the agent, not a fatal error.
+// Covered by p1_handoff_unparsable_reports_defect.
+test('expected handoff file has unparsable json -> defect back to the same agent, exit 0', () => {
   const runDir = freshDir();
   writeState(runDir, { current_stage: 'coder', awaiting: 'agent_handoff', expected_handoff: 'coder.md' });
   writeMalformedHandoff(runDir, 'coder', { badJson: true });
   const r = drive(['next', '--run', runDir]);
-  assert.equal(r.status, 1);
-  assert.equal(r.json.action, 'error');
-  assert.match(r.json.error, /could not read\/parse handoff/);
+  assert.equal(r.status, 0);
+  assert.equal(r.json.action, 'invoke_agent');
+  assert.equal(r.json.agent, 'coder');
+  assert.match(r.json.task_prompt, /not valid JSON/);
 });
 
 // ===========================================================================
@@ -1047,8 +1063,11 @@ test('planner-idea-first.md and planner-doc-first.md render with no leftover pla
   const r1 = drive(['start', '--args', 'build a widget'], { cwd: cwd1 });
   assertNoRawPlaceholders(r1.json.task_prompt, ['{workflow-dir}']);
 
+  // R-P1-9: doc-first needs a file that exists, so make one.
   const cwd2 = freshDir();
-  const r2 = drive(['start', '--args', '/plans/widget.md'], { cwd: cwd2 });
+  const spec = path.join(cwd2, 'widget.md');
+  fs.writeFileSync(spec, '# widget\n', 'utf8');
+  const r2 = drive(['start', '--args', spec], { cwd: cwd2 });
   assertNoRawPlaceholders(r2.json.task_prompt, ['{workflow-dir}']);
 });
 

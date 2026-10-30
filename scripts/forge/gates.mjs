@@ -1,30 +1,13 @@
-// gates.mjs — turning a user reply into a decision, and rebuilding an open
-// gate's question after a resume.
+// gates.mjs — rebuilding an open gate's question after a resume.
 //
-// Gate DATA (id, header, options, question, artifact) is contract.mjs. What
-// lives here is the two pieces of logic that operate on it.
+// Gate DATA (id, header, options, question, artifact) is contract.mjs, and
+// reading a reply is interpret.mjs. What lives here is the one piece of logic
+// that needs both: reconstructing a question the driver can no longer remember,
+// because state is a file and the question was composed from handoff content.
 
 import { CERTAINTY, GATES, GATE_HANDOFF_STAGE, GATE_ID, HANDOFF_FILE } from './contract.mjs';
 import { deriveConcernFromHandoff, readHandoffJson } from './handoff.mjs';
 import path from 'node:path';
-
-/**
- * Prefix match, longest option first so "Fix issue" cannot be swallowed by
- * "Fix". The remainder after the label is the follow-up value.
- */
-export function matchOption(response, options) {
-  if (!response) return { matched: null, followUp: '' };
-  const trimmed = response.trim();
-  const sorted = [...options].sort((a, b) => b.length - a.length);
-  for (const opt of sorted) {
-    if (trimmed.toLowerCase().startsWith(opt.toLowerCase())) {
-      let rest = trimmed.slice(opt.length);
-      rest = rest.replace(/^[:.\-\s]+/, '').trim();
-      return { matched: opt, followUp: rest };
-    }
-  }
-  return { matched: null, followUp: '' };
-}
 
 /**
  * Rebuild the question for a gate that is still open in state.

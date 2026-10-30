@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HANDOFF } from '../../scripts/forge/contract.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..', '..');
@@ -73,6 +74,48 @@ export function drive(verb, opts = {}) {
 
 const NARRATIVE = (stage) => `\n## did\n\n- performed the stage\n\n## why-handover\n\nfixture payload\n`;
 
+// Values for the handoff fields the contract marks required, so a fixture can
+// say only what a scenario is about. When a phase adds a required field, the
+// missing entry names it instead of every fixture failing validation at once.
+const FIELD_FIXTURES = {
+  ts: () => '2026-01-01T00:00:00.000Z',
+  status: () => 'done',
+  log_path: (stage) => `logs/${stage}.md`,
+  files_touched: () => ['src/fixture.mjs'],
+  findings_path: () => 'review-findings.md',
+  test_files: () => ['tests/fixture.test.mjs'],
+  test_result: () => 'pass',
+  changelog: () => 'docs/changes/20260101-fixture.md',
+  docs_updated: () => ['README.md'],
+  docs_pending: () => [],
+  design_doc: () => 'docs/design.md',
+  design_doc_status: () => 'final',
+  design_doc_archived: () => 'docs/archive/design.md',
+  audit_log: () => 'logs/audit.md',
+  source_doc: () => 'docs/spec.md',
+};
+
+/**
+ * A contract-complete payload for `stage`, with `overrides` on top.
+ *
+ * `certainty` is deliberately NOT filled in: an absent certainty is a case under
+ * test (R-P1-2 normalises it to `unsure` so the run stops at a gate), and a
+ * fixture generator that quietly supplies it would delete that case.
+ */
+export function handoffPayload(stage, overrides = {}) {
+  const spec = HANDOFF[stage];
+  if (!spec) return { ...overrides };
+  const payload = {};
+  for (const field of spec.required) {
+    if (field === 'certainty' || field === 'agent') continue;
+    if (overrides[field] !== undefined) continue;
+    const make = FIELD_FIXTURES[field];
+    if (!make) throw new Error(`no fixture value for required handoff field "${field}" — add one to FIELD_FIXTURES`);
+    payload[field] = make(stage);
+  }
+  return { agent: stage, ...payload, ...overrides };
+}
+
 /**
  * Write `<runDir>/<stage>.md` in one of the shapes a real agent produces.
  *
@@ -81,10 +124,13 @@ const NARRATIVE = (stage) => `\n## did\n\n- performed the stage\n\n## why-handov
  * docs *show* in their template block. `yaml` is the shape nothing reads — a
  * front-matter block with no JSON at all, used to prove the driver reports a
  * defect instead of dying.
+ *
+ * Pass `defaults: false` for a payload that is supposed to be incomplete — the
+ * defect-reporting scenarios need the fields to actually be missing.
  */
-export function writeHandoff(runDir, stage, payload, { format = 'bare' } = {}) {
+export function writeHandoff(runDir, stage, payload, { format = 'bare', defaults = true } = {}) {
   const p = path.join(runDir, `${stage}.md`);
-  const body = JSON.stringify(payload, null, 2);
+  const body = JSON.stringify(defaults ? handoffPayload(stage, payload || {}) : payload, null, 2);
   const text =
     format === 'bare'
       ? `${body}\n---\n${NARRATIVE(stage)}`
@@ -212,7 +258,9 @@ export const SCENARIOS = {
   revise: [
     { handoff: 'planner', payload: { ...SURE } },
     { answer: 'Revise: split the parser out of the loader' },
-    { handoff: 'planner', payload: { ...SURE } },
+    // Must differ from the first planner handoff: an agent that rewrote the
+    // same bytes wrote nothing new, and R-P1-4 rejects that.
+    { handoff: 'planner', payload: { ...SURE, summary: 'revised plan: parser split from loader' } },
     { answer: 'Approve' },
     { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs'] } },
     { handoff: 'qa-reviewer', payload: { ...SURE } },
@@ -236,8 +284,8 @@ export const SCENARIOS = {
     { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs'] } },
     { handoff: 'qa-reviewer', payload: { ...SURE } },
     { answer: 'Fix: guard the empty-config case' },
-    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs', 'src/b.mjs'] } },
-    { handoff: 'qa-reviewer', payload: { ...SURE } },
+    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs', 'src/b.mjs'], summary: 'fix applied' } },
+    { handoff: 'qa-reviewer', payload: { ...SURE, summary: 're-review after fix' } },
     { answer: 'Approve' },
     { handoff: 'test-writer', payload: { ...SURE, test_result: 'pass' } },
     { handoff: 'docs-writer', payload: { ...SURE, changelog: 'docs/changes/20260101-widget.md' } },
@@ -249,8 +297,8 @@ export const SCENARIOS = {
     { handoff: 'qa-reviewer', payload: { ...SURE } },
     { answer: 'Approve' },
     { handoff: 'test-writer', payload: { status: 'done', certainty: 'sure', test_result: 'fail' } },
-    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs'] } },
-    { handoff: 'qa-reviewer', payload: { ...SURE } },
+    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs', 'src/fix.mjs'], summary: 'test failure fixed' } },
+    { handoff: 'qa-reviewer', payload: { ...SURE, summary: 're-review after test fix' } },
     { answer: 'Approve' },
     { handoff: 'test-writer', payload: { ...SURE, test_result: 'pass' } },
     { handoff: 'docs-writer', payload: { ...SURE, changelog: 'docs/changes/20260101-widget.md' } },

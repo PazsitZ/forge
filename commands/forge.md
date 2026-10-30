@@ -34,18 +34,44 @@ model: sonnet
      `node {driver-script} next --run {run_dir}` and read the JSON.
    - `ask_user` → present `{header}` / `{question}` / `{options}` using the first available
      tool: `AskUserQuestion` (Claude) → `ask_questions` (Copilot) → plain-text fallback. If the
-     chosen option triggers `{follow_up}`, ask it and capture the typed text. Run
-     `node {driver-script} next --run {run_dir} --user-response "<choice + any typed text>"`;
-     read the JSON.
+     chosen option triggers `{follow_up}`, ask it and capture the typed text. Send the answer
+     back on **stdin**, then read the JSON:
+
+     ```
+     printf '%s' "<the user's answer>" | node {driver-script} next --run {run_dir}
+     ```
+
+     The answer is data, never a command: stdin reaches the prompt byte-for-byte, so quotes,
+     backticks, `$(…)`, `%` and newlines need no escaping. Do not put the answer in a shell
+     variable or interpolate it into the command line. `--user-response "<answer>"` still works
+     for a host that cannot pipe; it is the fallback, and short answers only.
    - `done` → print `{summary}`; stop.
+   - `wait` → the driver is waiting for someone else: `{waiting_for}` says who. Show it to the
+     user, do not call `next` again on your own, and continue when the answer or the missing
+     file actually arrives.
    - `abort` / `error` → print `reason` / `error`; stop.
 3. Repeat step 2 until `done`, `abort`, or `error`.
+
+## Reading the extra fields
+
+- `note` — why this action is not the one you expected: a handoff was rejected and the same
+  agent re-invoked, or a gate re-emitted after a misordered call. Show it in one line. Do not
+  argue with it and do not fix it yourself; the correction is already inside `task_prompt`.
+- `interpretation` — the driver matched free text to an option ("looks good, go ahead" →
+  Approve). Show it so the user can correct it on the next answer. A wrong guess is corrected
+  by answering again, not by editing anything.
+- `error` — reserved for damage the driver cannot recover from, such as a corrupt state file.
+  It names the file and the run directory. Report both; do not retry in a loop.
+
+A misordered call is normal and costs nothing: `next` called too early re-emits the pending
+action, and calling it twice in a row returns `wait`. Nothing you can say or type ends the
+pipeline except an answer that selects `Abort`.
 
 ## General rules
 
 - Do not read or process subagent response content beyond the handoff-payload block the
   subagent already returns. The driver reads handoff files directly from disk — you never need
-  to summarize or re-quote them.
+  to summarize or re-quote them, and reading one to decide what to do next is out of scope.
 - **CONTEXT WINDOW**: do not echo, summarize, or re-quote subagent tool results beyond the one
   `→ invoking {agent}` line.
 - Never skip the driver between stages. Every transition is decided by
@@ -53,4 +79,5 @@ model: sonnet
 - Re-read the ORCHESTRATOR IDENTITY block at the top before every stage transition.
 - **USER INTERACTION**: whenever the driver returns `ask_user`, you MUST use the available
   tool — `AskUserQuestion` or `ask_questions` — to collect the response. This is the only
-  reliable way to provide an interactive prompt to the user.
+  reliable way to provide an interactive prompt to the user. Relay what the user gives, in
+  their words: the driver interprets answers, you do not.

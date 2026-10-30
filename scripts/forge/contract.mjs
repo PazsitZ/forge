@@ -38,9 +38,14 @@ export const ESCALATION_STAGES = [STAGES.PLANNER, STAGES.CODER, STAGES.QA_REVIEW
 
 // ---- actions (driver → host) ---------------------------------------------
 
+// D3: `error` is reserved for the unrecoverable — no state file, an unwritable
+// run directory, a contract violation in the driver's own data. A protocol slip
+// is not unrecoverable; it gets the pending action back with a `note`, or
+// `wait` when repeating the slip adds nothing.
 export const ACTIONS = {
   INVOKE_AGENT: 'invoke_agent',
   ASK_USER: 'ask_user',
+  WAIT: 'wait',
   DONE: 'done',
   ABORT: 'abort',
   ERROR: 'error',
@@ -222,6 +227,18 @@ export const TEMPLATES = {
   DOCS_WRITER: 'docs-writer.md',
 };
 
+// The template to re-invoke a stage with when state carries no record of what
+// it was invoked with — hand-written state, or a run dir seeded before the
+// invoke happened. Every normal transition passes the template the routing rule
+// chose; this only answers "what would this stage's work have been called?".
+// Planner is absent: its template depends on the run's mode, not its stage.
+export const STAGE_DEFAULT_TEMPLATE = {
+  [STAGES.CODER]: TEMPLATES.CODER_IMPLEMENT,
+  [STAGES.QA_REVIEWER]: TEMPLATES.QA_REVIEWER,
+  [STAGES.TEST_WRITER]: TEMPLATES.TEST_WRITER,
+  [STAGES.DOCS_WRITER]: TEMPLATES.DOCS_WRITER,
+};
+
 // ---- gate options -------------------------------------------------------
 
 // DRIVER: matchOption() compares these labels with startsWith. Order inside a
@@ -235,7 +252,18 @@ export const OPTION = {
   CLARIFY: 'Clarify',
   FIX: 'Fix',
   FIX_ISSUE: 'Fix issue',
+  RETRY: 'Retry',
+  TREAT_AS_IDEA: 'Treat as an idea',
 };
+
+// D3: three consecutive failures for one stage, then the user decides. A cap of
+// 3 matches the existing escalation caps, so a run has one ceiling to reason
+// about rather than two.
+export const RETRY_CAP = 3;
+
+// R-P1-3: the block appended to a re-invoked prompt. A heading, not a prose
+// sentence, because the agents are told to act on `##` sections.
+export const CORRECTION_HEADING = '## Correction required';
 
 // ---- gates --------------------------------------------------------------
 
@@ -247,6 +275,9 @@ export const GATES = {
     genericQuestion: 'Plan ready for review — how would you like to proceed?',
     artifact: RUN_FILES.PLAN,
     stage: STAGES.PLANNER,
+    // R-P1-7: what an unmatchable answer means here. A free-text reply at a
+    // stage gate is the user giving feedback, so it takes the rework branch.
+    free_text: OPTION.REVISE,
   },
   plan_revise_cap: {
     header: 'Plan revision limit reached',
@@ -265,6 +296,7 @@ export const GATES = {
     genericQuestion: 'The coder finished without full certainty. How would you like to proceed?',
     artifact: 'coder.md',
     stage: STAGES.CODER,
+    free_text: OPTION.CLARIFY,
   },
   coder_clarify_cap: {
     header: 'Clarify limit reached',
@@ -278,6 +310,7 @@ export const GATES = {
     genericQuestion: 'Review findings ready — how would you like to proceed?',
     artifact: RUN_FILES.REVIEW_FINDINGS,
     stage: STAGES.QA_REVIEWER,
+    free_text: OPTION.FIX,
   },
   coder_fix_cap: {
     header: 'Fix limit reached',
@@ -295,7 +328,23 @@ export const GATES = {
     genericQuestion: 'The test-writer finished without full certainty. How would you like to proceed?',
     artifact: 'test-writer.md',
     stage: STAGES.TEST_WRITER,
+    free_text: OPTION.FIX_ISSUE,
   },
+  agent_output_invalid: {
+    header: 'Agent output invalid',
+    options: [OPTION.RETRY, OPTION.PROCEED_ANYWAY, OPTION.ABORT],
+    genericQuestion: `The last ${RETRY_CAP} handoffs for this stage were rejected. How would you like to proceed?`,
+  },
+};
+
+// R-P1-9. Deliberately NOT in `GATES`: every gate there is stored in state and
+// answered by `next --run <dir>`, and mode ambiguity is decided *before* a run
+// directory exists. It is answered by re-running the same `start` with the
+// choice on stdin, so nothing has to be persisted to answer it.
+export const AMBIGUITY_GATE = {
+  id: 'mode_ambiguous',
+  header: 'Ambiguous input',
+  options: [OPTION.TREAT_AS_IDEA, OPTION.ABORT],
 };
 
 export const GATE_ID = Object.fromEntries(Object.keys(GATES).map((id) => [id, id]));

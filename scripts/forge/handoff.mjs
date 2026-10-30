@@ -5,6 +5,7 @@
 // the human-facing half; `deriveConcern` is what turns it into a sentence.
 
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { CERTAINTY, HANDOFF, NARRATIVE_FIELDS, SECTIONS, STATUS, TEST_RESULT } from './contract.mjs';
 import { DriverError } from './util.mjs';
@@ -192,6 +193,23 @@ function foldTestResult(value) {
   if (v === TEST_RESULT.FAIL || v === 'failed' || v === 'failing') return TEST_RESULT.FAIL;
   if (v === TEST_RESULT.SKIP || v === 'skipped' || v === 'n/a') return TEST_RESULT.SKIP;
   return null;
+}
+
+/**
+ * R-P1-4: "size:first-16-hex-of-sha256" for a file, or null when the file does
+ * not exist. Cheap, and it changes whenever the agent actually wrote anything —
+ * which is exactly the question a stale handoff asks. mtime is not used: a copy
+ * or a sync can move it without changing a byte, and a re-run of the same agent
+ * can rewrite identical bytes, which is still "nothing new".
+ */
+export function fingerprint(filePath) {
+  let buf;
+  try {
+    buf = fs.readFileSync(filePath);
+  } catch {
+    return null;
+  }
+  return `${buf.length}:${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16)}`;
 }
 
 export function readHandoffJson(filePath) {

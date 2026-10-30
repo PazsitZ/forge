@@ -164,22 +164,43 @@ Goal: bare-JSON handoffs, recovery ladder, fingerprints, stdin answers, free-tex
 interpretation, filesystem mode detection. Decisions: D3, D4, D6, D13.
 Closes: **F17**, F1, F2, F3, F8, F9, F10, H2, H7. Depends: P0.
 
-- [ ] AC-P1-1 — bare JSON + `---` parses; fenced block still parses; chosen form reported
-- [ ] AC-P1-2 — `agent` field mismatch = defect: same agent re-invoked, routing does not move
-- [ ] AC-P1-3 — `test_result: PASSED/passed` → `pass`; missing `certainty` opens gate; `maybe` = defect
-- [ ] AC-P1-4 — expected handoff absent → `invoke_agent` same stage + correction note, `retries`++, exit 0
-- [ ] AC-P1-5 — after `Revise`, `next` with unchanged `planner.md` re-invokes planner; no stale plan
-- [ ] AC-P1-6 — two `next` with nothing new → second returns `wait`, state unchanged
-- [ ] AC-P1-7 — `next` while awaiting answer, no stdin → re-emits byte-identical question + note
-- [ ] AC-P1-8 — `looks good, go ahead` → `Approve` at `plan_approval`; action carries interpretation
-- [ ] AC-P1-9 — `2` selects 2nd option; `proceed anyway` @ `coder_unsure`; `abort` @ `review_approval`
-- [ ] AC-P1-10 — multi-line answer with `"`, `` ` ``, `$(`, newline arrives verbatim; no command executes
-- [ ] AC-P1-11 — 3 invalid handoffs for one stage → `agent_output_invalid` + Retry/Proceed/Abort
-- [ ] AC-P1-12 — existing dir resumes; `.md` → doc-first; missing path → `mode_ambiguous`, no dir; text → idea-first
-- [ ] AC-P1-13 — truncated state JSON → `error` naming path + run dir; normal writes leave no `.tmp`
-- [ ] AC-P1-14 — across 8 protocol slips no call returns `error`/exit 1; actions ∈ invoke_agent/ask_user/wait
+- [x] AC-P1-1 — bare JSON + `---` parses; fenced block still parses; chosen form reported
+- [x] AC-P1-2 — `agent` field mismatch = defect: same agent re-invoked, routing does not move
+- [x] AC-P1-3 — `test_result: PASSED/passed` → `pass`; missing `certainty` opens gate; `maybe` = defect
+- [x] AC-P1-4 — expected handoff absent → `invoke_agent` same stage + correction note, `retries`++, exit 0
+- [x] AC-P1-5 — after `Revise`, `next` with unchanged `planner.md` re-invokes planner; no stale plan
+- [x] AC-P1-6 — two `next` with nothing new → second returns `wait`, state unchanged
+- [x] AC-P1-7 — `next` while awaiting answer, no stdin → re-emits byte-identical question + note
+- [x] AC-P1-8 — `looks good, go ahead` → `Approve` at `plan_approval`; action carries interpretation
+- [x] AC-P1-9 — `2` selects 2nd option; `proceed anyway` @ `coder_unsure`; `abort` @ `review_approval`
+- [x] AC-P1-10 — multi-line answer with `"`, `` ` ``, `$(`, newline arrives verbatim; no command executes
+- [x] AC-P1-11 — 3 invalid handoffs for one stage → `agent_output_invalid` + Retry/Proceed/Abort
+- [x] AC-P1-12 — existing dir resumes; `.md` → doc-first; missing path → `mode_ambiguous`, no dir; text → idea-first
+- [x] AC-P1-13 — truncated state JSON → `error` naming path + run dir; normal writes leave no `.tmp`
+- [x] AC-P1-14 — across 10 protocol slips no call returns `error`/exit 1; actions ∈ invoke_agent/ask_user/wait/done
 
-**Phase gate:** all 14 green → merge.
+### Verification (2026-10-30)
+
+| Check | Result |
+| --- | --- |
+| `tests/scripts/acceptance/phase-1.test.mjs` | 14/14, zero skipped |
+| Full suite `node --test` | 107 pass / 0 fail / 47 skipped (P2–P5 stubs) |
+| Legacy `forge-driver.test.mjs` | 78/78 (was 81; 3 slip tests merged into one, 2 replaced in place) |
+| Golden parity | `ideal.jsonl` byte-identical to the P0 baseline; other 4 differ only in the `done` summary's file list, from fixture payloads |
+
+Two deliberate readings of the AC text:
+
+- **AC-P1-14** lists `invoke_agent`, `ask_user`, `wait`. A run that legitimately finished answers
+  `done`, which is not a fatal outcome, so the scenario allows it. The rule under test — no
+  `error`, no exit 1 — holds unchanged.
+- **`next --run <dir>` on a directory with no state file** stays `error`. The driver cannot know
+  which run was meant; D3 reserves `error` for exactly this. `mode_ambiguous` is answered by
+  re-running `start` with the choice on stdin, and the emitted `note` says so.
+
+Run record: `docs/workflow/run-20261030-164718/work-log.md` ·
+Changelog: `docs/changelog/20261030-forge-driver-v2-p1-never-die.md`
+
+**Phase gate:** all 14 green → merge. ✅ met 2026-10-30.
 
 ## P2 — correctness (manual)
 

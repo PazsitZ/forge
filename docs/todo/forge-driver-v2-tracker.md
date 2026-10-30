@@ -23,9 +23,46 @@ to `master` only when **all** its ACs are green.
 | `tests/scripts/fake-host.mjs` harness | **not started** |
 | `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **not started** |
 | `hooks/tool_guard.py` | **not started** |
-| branch vs `master` | 18 commits behind (fork `ff0e8e3`); P0 rebases |
+| branch vs `master` | **rebased onto `dfe0b41`** (master tip, incl. explore-space skill) — step 0 done |
 
-**Current position: P0 not started.** 0 / 69 ACs complete.
+**Current position: step 0 done, P0 not started.** 1 / 69 ACs substantively met (AC-P0-1),
+0 / 69 acceptance scenarios implemented.
+
+---
+
+## Step 0 — master integration (done 2026-10-30)
+
+Chosen strategy: **rebase branch onto `master`** (D1's own move), resolution rule **master wins
+`agents/` + `skills/`, branch keeps control flow**. Done before any v2 implementation so
+`explore-space` and the rest of master's 18 commits are the ground the driver drives.
+
+| outcome | detail |
+|---|---|
+| rebase | `2716372` replayed onto `dfe0b41` with conflict fixes; `7d729a2` **dropped** — its only change was `agents/planner.md`, superseded by master's planner v2–v4 (which generalizes it: "before writing `## Scope`, trace the readers and callers of every symbol") |
+| `agents/` | byte-identical to master except `dispatcher.md` deleted → **AC-P0-1 already satisfied** |
+| `skills/` | full tree restored: `explore-space`, `design-doc`, `interview-me`, `curate-learnings` (branch had **none**) |
+| `commands/forge.md` | branch's thin executor kept (control flow) |
+| `README.md` | master base + driver bits re-applied: Node requirement, `scripts/` install trees, `{driver-script}`, dispatcher rows removed, driver-owned routing |
+| `bootstrap.md` | master base + `{driver-script}` section (host Bash permission), `scripts/` added to the search-replace step, dispatcher wording replaced |
+| `.gitignore` | master's version (superset) |
+| v2 docs | committed separately first (`docs`-only commit) so the integration diff stays clean |
+
+**Verified:** 81/81 tests pass · no conflict markers anywhere · `git merge-base --is-ancestor master HEAD`
+yes · `git diff master -- agents/` = dispatcher deletion only.
+
+**Escape hatch:** `backup/pre-master-merge` (old tip `7d729a2`) — delete once P0 is comfortable.
+
+### Findings from step 0 (feed into P0, do not silently absorb)
+
+| finding | evidence | lands in |
+|---|---|---|
+| **Template still names a deleted skill** — planner's first instruction is `skill: grill-me`, master ships `interview-me` | `scripts/prompts/planner-idea-first.md:1` | P0 AC-P0-5 (this *is* F13's mechanism, live) |
+| **Template uses an undefined placeholder** — `{changelog-dir}`, which master replaced with `{docs-dir}`; no bootstrap entry defines it, so installs render the literal token | `scripts/prompts/docs-writer.md:1` | P0 AC-P0-5 |
+| Templates never learned `{docs-dir}` / `{living-docs-dir}` at all | `grep -rln '{docs-dir}' scripts/` → empty | P0 template re-derivation |
+| `.gitignore` now ignores `assets/pipeline.py` and `docs/lessons/`, which **AC-P5-6 requires tracked** | `git status --ignored` shows `!! assets/pipeline.py`, `!! docs/lessons/` | P5 (or a small P4 rule change) |
+| v2 planning docs are tracked while sibling `docs/todo/*` files are ignored by master's `/docs/todo/` rule — inconsistent state | `docs/todo/20261022-*`, `paralell-coder.md`, `archive/` show `!!` | P5 hygiene decision |
+| `commands/forge-autopilot.md` is **untracked**, but AC-P0-7 says "mark it deprecated in its first five lines" — untracked cannot be marked | `git status` | P0: commit then stamp, or amend the AC |
+| `scripts/nightly/` remains untracked (AC-P4-10 requires editing `nightly-forge.sh`) | `git status` | P4: must be tracked before editing |
 
 ## Execution model (from plan)
 
@@ -43,7 +80,8 @@ Goal: rebase onto `master`, land `contract.mjs` as single source of truth, verba
 split, harness skeleton + golden parity. Decisions: D1, D2, D11, D15(partial).
 Closes: F18, template drift, H1. Depends: —.
 
-- [ ] AC-P0-1 — `git diff master -- agents/` empty apart from `agents/dispatcher.md` deletion
+- [x] AC-P0-1 — `git diff master -- agents/` empty apart from `agents/dispatcher.md` deletion
+      *(substantively met by step 0's rebase; scenario `p0_agents_match_master` still to be written)*
 - [ ] AC-P0-2 — ideal run + 4 variations match pre-split golden transcripts byte-for-byte
 - [ ] AC-P0-3 — no gate id / stage / option / enum literal in driver source outside `contract.mjs`
 - [ ] AC-P0-4 — each `agents/*.md` documents every handoff field + section `contract.mjs` declares

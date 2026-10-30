@@ -159,6 +159,34 @@ its own location, and a partial copy fails at the first stage.
 
 ---
 
+## Install layout
+
+The pipeline is not a single file. Copy these paths together, preserving the directory shape —
+the driver resolves its siblings at runtime, so a partial copy fails at the first stage.
+
+| Path | Required | What it is |
+|---|---|---|
+| `scripts/forge-driver.mjs` | yes | Entry point. `{driver-script}` points here. Parses argv, dispatches, prints one JSON action. |
+| `scripts/forge/` | yes | The modules the entry imports: `contract.mjs` (pipeline vocabulary), `paths.mjs`, `util.mjs`, `state.mjs`, `handoff.mjs`, `render.mjs`, `gates.mjs`, `machine.mjs` (routing), `run.mjs` (verbs). Import by relative path — renaming or flattening this directory breaks the driver at import time. |
+| `scripts/prompts/` | yes | The 12 per-stage prompt templates the driver renders. |
+| `scripts/forge.json` | no — **does not exist yet** | Optional user configuration (`auto_approve`, `caps`, `max_agent_reinvocations`), added by phase P4. Until then the driver ships no config file and reads none; do not create an empty one, and do not write a copy step that expects it. |
+
+**Copy step** (host-relative target chosen during bootstrap — `{driver-script}`'s directory is the
+same one):
+
+```bash
+cp -R <source>/scripts/forge-driver.mjs <source>/scripts/forge <source>/scripts/prompts <target>/scripts/
+```
+
+Verify the install by asking the driver for help — it must exit without an import error:
+
+```bash
+node <target>/scripts/forge-driver.mjs
+# expected: {"action":"error","message":"usage: forge-driver.mjs start|next ..."}
+```
+
+---
+
 ## Document directory layout
 
 Reference only — none of the entries below are placeholders. Each is a fixed subdirectory

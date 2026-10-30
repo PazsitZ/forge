@@ -16,7 +16,7 @@ import {
   STATUS,
   TEMPLATES,
 } from './contract.mjs';
-import { WORKFLOW_DIR } from './config.mjs';
+import { WORKFLOW_DIR } from './paths.mjs';
 import { loadState, saveState, seedState, statePath } from './state.mjs';
 import { readHandoffJson } from './handoff.mjs';
 import { matchOption, resumeGateQuestion } from './gates.mjs';

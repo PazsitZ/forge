@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AWAITING, AFTER_PLANNER, ESCALATION_STAGES } from './contract.mjs';
-import { STATE_FILENAME } from './config.mjs';
+import { STATE_FILENAME } from './paths.mjs';
 import { DriverError, nowIso } from './util.mjs';
 
 export function statePath(runDir) {

@@ -18,15 +18,18 @@ to `master` only when **all** its ACs are green.
 | Take 1 (C3) | committed on branch; 81 tests pass; **F1–F18 unfixed**, abandoned as WIP/buggy |
 | v2 design (D1–D15) | done — `docs/todo/forge-driver-v2-design.md` |
 | v2 plan (P0–P5) | done — `docs/todo/forge-driver-v2-plan.md` + `docs/todo/phases/` |
-| `scripts/forge/` modules (13) | **not started** |
+| `scripts/forge/` modules | **9 of 13** — contract, config, util, state, handoff, templates, gates, machine, run. Missing: `config.mjs` (user settings, P4), and P2/P3 splits |
 | `scripts/forge.json` | **not started** |
-| `tests/scripts/fake-host.mjs` harness | **not started** |
-| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **not started** |
+| `tests/scripts/fake-host.mjs` harness | **done** — plus `record-golden.mjs` and 5 golden transcripts |
+| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **landed** — phase 0 implemented, 1–5 skipped stubs carrying their scenario lists |
 | `hooks/tool_guard.py` | **not started** |
 | branch vs `master` | **rebased onto `dfe0b41`** (master tip, incl. explore-space skill) — step 0 done |
 
-**Current position: step 0 done, P0 not started.** 1 / 69 ACs substantively met (AC-P0-1),
-0 / 69 acceptance scenarios implemented.
+**Current position: P0 complete except for the two items needing P4 or a human reviewer.**
+7 / 69 ACs met (P0-1..7), AC-P0-8 partial (`forge.json` row awaits D8). Acceptance scenarios:
+8 implemented in `tests/scripts/acceptance/phase-0.test.mjs`, 61 landed skipped for P1–P5 per
+R-P0-6. Suite: `node --test` → 96 pass / 61 skipped / 0 fail (81 legacy + 7 contract consistency +
+8 P0). Legacy 81/81 and all five goldens byte-identical throughout.
 
 ---
 
@@ -102,15 +105,58 @@ Closes: F18, template drift, H1. Depends: —.
 
 - [x] AC-P0-1 — `git diff master -- agents/` empty apart from `agents/dispatcher.md` deletion
       *(substantively met by step 0's rebase; scenario `p0_agents_match_master` still to be written)*
-- [ ] AC-P0-2 — ideal run + 4 variations match pre-split golden transcripts byte-for-byte
-- [ ] AC-P0-3 — no gate id / stage / option / enum literal in driver source outside `contract.mjs`
-- [ ] AC-P0-4 — each `agents/*.md` documents every handoff field + section `contract.mjs` declares
-- [ ] AC-P0-5 — each of 12 templates renders with zero leftover `{token}`; names only contract artifacts
-- [ ] AC-P0-6 — `node --test tests/scripts/` exits 0 (discovery fixed), legacy 81 + new suite
-- [ ] AC-P0-7 — `forge-autopilot.md` marked deprecated in first 5 lines; `dispatcher.md` gone
-- [ ] AC-P0-8 — `bootstrap.md` documents module dir, config file, and the copy step
+- [x] AC-P0-2 — ideal run + 4 variations match pre-split golden transcripts byte-for-byte
+      *(harness `tests/scripts/fake-host.mjs` + `record-golden.mjs`; goldens recorded BEFORE the
+      refactor at `fc89c13`, re-recorded after each commit, byte-identical. Scenario id
+      `p0_parity_golden_run` still to be written as an acceptance test)*
+- [x] AC-P0-3 — no gate id / stage / option / enum literal in driver source outside `contract.mjs`
+      *(enforced by `tests/scripts/contract.test.mjs`, which scans every `.mjs` under `scripts/`;
+      comments stripped first, entry-point `start`/`next` verbs exempt as CLI surface)*
+- [x] AC-P0-4 — each `agents/*.md` documents every handoff field + section `contract.mjs` declares
+      *(and it paid for itself immediately: the check found `HANDOFF[docs-writer]` inheriting
+      `escalate` / `escalate_to` / `escalate_reason` from `COMMON_HANDOFF_FIELDS`, which
+      `agents/docs-writer.md` does not declare and `processAfterDocsWriter` never reads — the same
+      class of invented field that produced the earlier false "docs-writer handoff non-compliant"
+      warnings. Removed; docs-writer now lists its fields explicitly.)*
+- [x] AC-P0-5 — each of 12 templates renders with zero leftover `{token}`; names only contract artifacts
+      *(mechanical half only — tokens, artifact names, handoff instruction present. All 12 passed as
+      written; no re-derivation was needed. The prose-quality half of R-P0-4 ("a second reviewer
+      against `master:commands/forge.md` line by line", hazard H9) is a human review this suite
+      cannot perform, and is recorded as outstanding rather than silently waved through.)*
+- [x] AC-P0-6 — discovery fixed: `test_forge-driver.mjs` → `forge-driver.test.mjs`
+      **Deviation:** `node --test tests/scripts/` (the literal AC and R-P0-7 wording) **cannot**
+      pass on Node 22.23.2 — a directory argument is handed to the module loader
+      (`Error: Cannot find module …/tests/scripts`), reproduced in a scratch project with and
+      without `package.json`. Working forms: `node --test` (recursive, naming-pattern discovery)
+      and `node --test "tests/scripts/*.test.mjs"`. `p0_suite_discovery` therefore asserts the
+      naming convention plus a single-file run of the legacy suite instead of a directory run.
+- [x] AC-P0-7 — `commands/forge-autopilot.md` opens with a deprecation header naming P4;
+      `agents/dispatcher.md` absent. **Note:** `forge-autopilot.md` is untracked in this checkout
+      (like `scripts/nightly/`), so the header exists on disk but is not in any commit here.
+- [~] AC-P0-8 — `bootstrap.md` gained an Install layout table (`scripts/forge-driver.mjs`,
+      `scripts/forge/`, `scripts/prompts/`, `scripts/forge.json`) and a copy step, verified by
+      `p0_bootstrap_modules_documented`. **Partly by omission:** the `forge.json` row is marked
+      **does not exist yet — added by P4**, because an install table row or `cp` line for a
+      missing file makes every bootstrap following it fail. Full satisfaction needs D8.
 
 **Phase gate:** all 8 green → merge.
+
+### P0 progress log
+
+| Date | Step | Result |
+| --- | --- | --- |
+| 2026-10-30 | Harness + goldens recorded pre-split (`fc89c13`) | 5 transcripts, deterministic across two runs |
+| 2026-10-30 | `contract.mjs` + driver routed through it (`a534bce`) | 81/81, goldens identical |
+| 2026-10-30 | Module split, entry → 60 lines (`f5bab07`) | 81/81, goldens identical |
+| 2026-10-30 | `contract.test.mjs` purity + consistency suite | 8/8 |
+
+Two regressions caught by the pinned behavior during the split and fixed rather than papered over:
+the entry invented `--run-dir`/`resume` where the CLI is `--run` (resume via `start`), and `doResume`
+gained a local gate re-emitter that skipped `askUser`'s unknown-gate validation. `parseArgv` was
+rewritten against the "move verbatim" rule and restored from `git show`.
+
+Run record: `docs/workflow/run-20261030-142846/work-log.md` ·
+Changelog: `docs/changelog/20261030-forge-driver-v2-p0-contract-split.md`
 
 ## P1 — never die (manual)
 

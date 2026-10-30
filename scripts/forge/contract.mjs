@@ -134,8 +134,15 @@ export const HANDOFF = {
     enums: { ...COMMON_HANDOFF_ENUMS, test_result: [TEST_RESULT.PASS, TEST_RESULT.FAIL] },
   },
   [STAGES.DOCS_WRITER]: {
+    // AGENTS: docs-writer's front-matter has no escalate/escalate_to/escalate_reason —
+    // it is the terminal human-flow stage and never hands back, so it does not inherit
+    // COMMON_HANDOFF_FIELDS. Nothing in the machine reads an escalation from it
+    // (processAfterDocsWriter goes straight to done).
     required: [
-      ...COMMON_HANDOFF_FIELDS,
+      'agent',
+      'ts',
+      'status',
+      'certainty',
       'changelog',
       'docs_updated',
       'docs_pending',
@@ -143,6 +150,7 @@ export const HANDOFF = {
       'design_doc_status',
       'design_doc_archived',
       'audit_log',
+      'log_path',
     ],
     enums: {
       // AGENTS: docs-writer front-matter is fixed at "status": "done".

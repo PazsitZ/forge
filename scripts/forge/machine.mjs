@@ -22,7 +22,7 @@ import {
   TEST_RESULT,
 } from './contract.mjs';
 import { deriveConcernFromHandoff, readHandoffJson } from './handoff.mjs';
-import { loadTemplate, renderTemplate } from './templates.mjs';
+import { loadTemplate, renderTemplate } from './render.mjs';
 import { DriverError } from './util.mjs';
 import fs from 'node:fs';
 import path from 'node:path';

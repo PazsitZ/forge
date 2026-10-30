@@ -1,4 +1,4 @@
-// templates.mjs — prompt template loading and token substitution.
+// render.mjs — prompt template loading and token substitution.
 //
 // renderTemplate replaces only the tokens it is handed. Bootstrap placeholders
 // (`{workflow-dir}`, `{docs-dir}`) are deliberately NOT passed here: install-time
@@ -7,7 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROMPTS_DIR } from './config.mjs';
+import { PROMPTS_DIR } from './paths.mjs';
 import { DriverError } from './util.mjs';
 
 export function loadTemplate(name) {

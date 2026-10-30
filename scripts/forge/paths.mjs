@@ -1,4 +1,4 @@
-// config.mjs — where things live on disk. Constants only, no behavior.
+// paths.mjs — where things live on disk. Constants only, no behavior.
 //
 // WORKFLOW_DIR is the bootstrap placeholder, not a path: bootstrap step 3
 // search-replaces `{workflow-dir}` across the installed tree, so the driver

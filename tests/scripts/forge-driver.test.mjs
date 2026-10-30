@@ -745,15 +745,9 @@ test('expected handoff file missing -> error action', () => {
   assert.match(r.json.error, /could not read\/parse handoff/);
 });
 
-test('expected handoff file has no fenced json block -> error action', () => {
-  const runDir = freshDir();
-  writeState(runDir, { current_stage: 'coder', awaiting: 'agent_handoff', expected_handoff: 'coder.md' });
-  writeMalformedHandoff(runDir, 'coder', { noFence: true });
-  const r = drive(['next', '--run', runDir]);
-  assert.equal(r.status, 1);
-  assert.equal(r.json.action, 'error');
-  assert.match(r.json.error, /no JSON front-matter block found/);
-});
+// Deleted: "expected handoff file has no fenced json block -> error action".
+// It pinned F17 — a handoff with no fenced block was fatal. Replaced by
+// p1_handoff_bare_form (AC-P1-1), which asserts that exact shape parses.
 
 test('expected handoff file has unparsable json in the fenced block -> error action', () => {
   const runDir = freshDir();

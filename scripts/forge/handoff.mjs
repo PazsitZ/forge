@@ -6,14 +6,198 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { NARRATIVE_FIELDS, SECTIONS } from './contract.mjs';
+import { CERTAINTY, HANDOFF, NARRATIVE_FIELDS, SECTIONS, STATUS, TEST_RESULT } from './contract.mjs';
 import { DriverError } from './util.mjs';
 
+// How a payload was found. Reported so a run can tell whether an agent followed
+// SC-handoff-1 or got rescued by a fallback; only `none` is a defect.
+export const FORM = {
+  BARE: 'bare-object',
+  FENCED_BEFORE_DIVIDER: 'fenced-before-divider',
+  FENCED_ANYWHERE: 'fenced-anywhere',
+};
+
+/**
+ * Read the handoff payload an agent wrote.
+ *
+ * SC-handoff-1 as the agents actually specify it (`agents/planner.md`: "the
+ * `## handoff-payload` JSON below ... then `---`, then") is a bare JSON object
+ * followed by a line containing only `---`. `scripts/nightly/report.py` has read
+ * runs in exactly that shape all along; the fenced block is what master's
+ * *template* shows, so both are accepted — the fenced form first looked for in
+ * the region before the divider, then anywhere as a last resort.
+ *
+ * Never throws on content: a handoff that cannot be understood is a defect the
+ * caller reports to the agent, not an exception that kills the run (R-P1-2).
+ */
+export function parseHandoff(filePath) {
+  let text;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (e) {
+    return { ok: false, form: null, payload: null, error: `expected handoff file ${filePath} is unreadable: ${e.message}` };
+  }
+
+  const divider = text.search(/^---\s*$/m);
+  const head = divider === -1 ? text : text.slice(0, divider);
+
+  // 1. leading bare object, looked for only outside fenced regions — otherwise a
+  //    fenced payload would be reported as bare, because the first `{` in the
+  //    head is the one inside the fence.
+  const bare = firstJsonObject(stripFences(head));
+  const fencedHead = fencedJson(head);
+  const fencedAll = fencedJson(text);
+
+  if (bare) {
+    const parsed = parseJson(bare.json);
+    if (parsed.value) return { ok: true, form: FORM.BARE, payload: parsed.value, error: null };
+  }
+
+  // 2. fenced block inside the head region (the shape master's templates show)
+  if (fencedHead) {
+    const parsed = parseJson(fencedHead);
+    if (parsed.value) return { ok: true, form: FORM.FENCED_BEFORE_DIVIDER, payload: parsed.value, error: null };
+  }
+
+  // 3. fenced block anywhere — the pre-v2 shape, kept so an old run directory
+  //    still resumes; deprecated, so the caller logs the form it settled for.
+  if (fencedAll) {
+    const parsed = parseJson(fencedAll);
+    if (parsed.value) return { ok: true, form: FORM.FENCED_ANYWHERE, payload: parsed.value, error: null };
+  }
+
+  const sawBraces = Boolean(bare || fencedHead || fencedAll);
+  return {
+    ok: false,
+    form: null,
+    payload: null,
+    error: sawBraces
+      ? `handoff JSON in ${filePath} is not valid JSON`
+      : `no handoff JSON found in ${filePath}`,
+  };
+}
+
+function stripFences(text) {
+  return text.replace(/```[\s\S]*?```/g, '');
+}
+
+function parseJson(raw) {
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === 'object' && !Array.isArray(value) ? { value } : { value: null };
+  } catch {
+    return { value: null };
+  }
+}
+
+// Scan for the first balanced {...} object, honouring strings and escapes so a
+// brace inside a quoted path does not end the scan early.
+function firstJsonObject(text) {
+  const start = text.indexOf('{');
+  if (start === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return { json: text.slice(start, i + 1), index: start };
+    }
+  }
+  return null;
+}
+
+function fencedJson(text) {
+  const m = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+  return m ? m[1] : null;
+}
+
+/**
+ * Validate a payload against the stage's contract row.
+ *
+ * Returns a defect list. Nothing here throws and nothing here guesses an
+ * identity: an `agent` field naming another stage is a defect that stops
+ * routing, because accepting it is what let stages run out of order (F1).
+ */
+export function validateHandoff(payload, stage) {
+  const defects = [];
+  if (!payload || typeof payload !== 'object') {
+    return { ok: false, defects: ['handoff payload is not a JSON object'], normalized: {} };
+  }
+
+  const spec = HANDOFF[stage];
+  if (!spec) return { ok: true, defects: [], normalized: { ...payload } };
+
+  if (payload.agent !== undefined && payload.agent !== stage) {
+    defects.push(`handoff was written by "${payload.agent}" but read for stage "${stage}"`);
+  }
+
+  for (const field of spec.required) {
+    // `certainty` is listed as required by the contract but handled below: an
+    // absent one is normalised to unsure rather than rejected (R-P1-2), so the
+    // generic presence check must not fire for it.
+    if (field === 'agent' || field === 'certainty') continue;
+    if (payload[field] === undefined || payload[field] === null || payload[field] === '') {
+      defects.push(`missing required field "${field}"`);
+    }
+  }
+
+  const normalized = { ...payload };
+
+  // `status` drives routing, so an unknown value is a defect rather than a
+  // default to something safe-looking.
+  if (payload.status !== undefined && payload.status !== null) {
+    if (!Object.values(STATUS).includes(payload.status)) {
+      defects.push(`"status" value "${payload.status}" is not one of ${Object.values(STATUS).join(', ')}`);
+    }
+  }
+
+  // A missing certainty is treated as unsure (R-P1-2): the run stops at a gate
+  // rather than advancing on an unstated confidence. An *unknown* value is a
+  // defect, because silently mapping "maybe" to "sure" would be worse.
+  if (payload.certainty === undefined || payload.certainty === null || payload.certainty === '') {
+    normalized.certainty = CERTAINTY.UNSURE;
+  } else if (!Object.values(CERTAINTY).includes(payload.certainty)) {
+    defects.push(`"certainty" value "${payload.certainty}" is not one of ${Object.values(CERTAINTY).join(', ')}`);
+  }
+
+  if (payload.test_result !== undefined && payload.test_result !== null) {
+    const folded = foldTestResult(payload.test_result);
+    if (folded) normalized.test_result = folded;
+    else defects.push(`"test_result" value "${payload.test_result}" is not one of ${Object.values(TEST_RESULT).join(', ')}`);
+  }
+
+  if (payload.escalate === true) {
+    if (!payload.escalate_to) defects.push('"escalate" is true but "escalate_to" is missing');
+    if (!payload.escalate_reason) defects.push('"escalate" is true but "escalate_reason" is missing');
+  }
+
+  return { ok: defects.length === 0, defects, normalized };
+}
+
+// "PASSED", "passed", "Passed", "ok" all mean the same thing to a router.
+function foldTestResult(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  if (v === TEST_RESULT.PASS || v === 'passed' || v === 'ok' || v === 'passing') return TEST_RESULT.PASS;
+  if (v === TEST_RESULT.FAIL || v === 'failed' || v === 'failing') return TEST_RESULT.FAIL;
+  if (v === TEST_RESULT.SKIP || v === 'skipped' || v === 'n/a') return TEST_RESULT.SKIP;
+  return null;
+}
+
 export function readHandoffJson(filePath) {
-  const text = fs.readFileSync(filePath, 'utf8');
-  const match = text.match(/```json\s*([\s\S]*?)```/);
-  if (!match) throw new DriverError(`no JSON front-matter block found in ${filePath}`);
-  return JSON.parse(match[1]);
+  const parsed = parseHandoff(filePath);
+  if (!parsed.ok) throw new DriverError(parsed.error);
+  return parsed.payload;
 }
 
 export function extractSection(text, heading) {

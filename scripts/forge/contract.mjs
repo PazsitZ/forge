@@ -119,18 +119,37 @@ export const SUMMARY_LOG_FILES = [
 // ---- handoff contract (SC-handoff-1..4) ---------------------------------
 
 // AGENTS: each agent's "Part 1 — JSON front-matter" block.
-const COMMON_HANDOFF_FIELDS = ['agent', 'ts', 'status', 'certainty', 'escalate', 'escalate_to', 'escalate_reason', 'log_path'];
+// Required = present and non-null. The escalate trio is deliberately NOT here:
+// master's own payload template shows it null in the normal case
+// (`"escalate": false, "escalate_to": null`), so requiring a value would reject
+// every healthy handoff. validateHandoff checks the trio for consistency instead
+// — escalate:true demands the other two (R-P1-2).
+const COMMON_HANDOFF_REQUIRED = ['agent', 'ts', 'status', 'certainty', 'log_path'];
+const COMMON_HANDOFF_CONDITIONAL = ['escalate', 'escalate_to', 'escalate_reason'];
 const COMMON_HANDOFF_ENUMS = {
   status: [STATUS.DONE, STATUS.ESCALATE],
   certainty: [CERTAINTY.SURE, CERTAINTY.UNSURE, CERTAINTY.DONT_KNOW],
 };
 
 export const HANDOFF = {
-  [STAGES.PLANNER]: { required: [...COMMON_HANDOFF_FIELDS], enums: { ...COMMON_HANDOFF_ENUMS } },
-  [STAGES.CODER]: { required: [...COMMON_HANDOFF_FIELDS, 'files_touched'], enums: { ...COMMON_HANDOFF_ENUMS } },
-  [STAGES.QA_REVIEWER]: { required: [...COMMON_HANDOFF_FIELDS, 'findings_path'], enums: { ...COMMON_HANDOFF_ENUMS } },
+  [STAGES.PLANNER]: {
+    required: [...COMMON_HANDOFF_REQUIRED],
+    optional: [...COMMON_HANDOFF_CONDITIONAL, 'source_doc'],
+    enums: { ...COMMON_HANDOFF_ENUMS },
+  },
+  [STAGES.CODER]: {
+    required: [...COMMON_HANDOFF_REQUIRED, 'files_touched'],
+    optional: [...COMMON_HANDOFF_CONDITIONAL],
+    enums: { ...COMMON_HANDOFF_ENUMS },
+  },
+  [STAGES.QA_REVIEWER]: {
+    required: [...COMMON_HANDOFF_REQUIRED, 'findings_path'],
+    optional: [...COMMON_HANDOFF_CONDITIONAL],
+    enums: { ...COMMON_HANDOFF_ENUMS },
+  },
   [STAGES.TEST_WRITER]: {
-    required: [...COMMON_HANDOFF_FIELDS, 'test_files', 'test_result'],
+    required: [...COMMON_HANDOFF_REQUIRED, 'test_files', 'test_result'],
+    optional: [...COMMON_HANDOFF_CONDITIONAL],
     enums: { ...COMMON_HANDOFF_ENUMS, test_result: [TEST_RESULT.PASS, TEST_RESULT.FAIL] },
   },
   [STAGES.DOCS_WRITER]: {
@@ -152,6 +171,7 @@ export const HANDOFF = {
       'audit_log',
       'log_path',
     ],
+    optional: [],
     enums: {
       // AGENTS: docs-writer front-matter is fixed at "status": "done".
       status: [STATUS.DONE],

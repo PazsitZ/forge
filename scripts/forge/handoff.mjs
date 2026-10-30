@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { CERTAINTY, HANDOFF, NARRATIVE_FIELDS, SECTIONS, STATUS, TEST_RESULT } from './contract.mjs';
+import { CERTAINTY, HANDOFF, HANDOFF_FILE, NARRATIVE_FIELDS, SECTIONS, STATUS, TEST_RESULT } from './contract.mjs';
 import { DriverError } from './util.mjs';
 
 // How a payload was found. Reported so a run can tell whether an agent followed
@@ -230,23 +230,62 @@ export function extractSection(text, heading) {
   return body.join('\n').trim();
 }
 
+// The audit log's own headings carry trailing prose (`## pending — needs user
+// decision`), which the exact matcher above cannot see. Prefix match, same
+// case-insensitivity, first hit wins.
+export function extractSectionLoose(text, heading) {
+  const want = `## ${heading.toLowerCase()}`;
+  const lines = text.split('\n');
+  const startIdx = lines.findIndex((l) => l.trim().toLowerCase().startsWith(want));
+  if (startIdx === -1) return '';
+  const body = [];
+  for (let i = startIdx + 1; i < lines.length; i++) {
+    if (/^##\s/.test(lines[i])) break;
+    body.push(lines[i]);
+  }
+  return body.join('\n').trim();
+}
+
 export function extractField(text, field) {
   const re = new RegExp(`^-\\s*${field}\\s*:\\s*(.*)$`, 'mi');
   const m = text.match(re);
   return m ? m[1].trim() : '';
 }
 
+/**
+ * `key: value` whether it is a bullet or bare prose.
+ *
+ * The agent templates use both shapes — `agents/qa-reviewer.md` writes
+ * `overall: clean` under `## summary`, `agents/coder.md` writes `- tests: not-run`
+ * under `## state` — and a validator that only recognises one reports the other
+ * as missing.
+ */
+export function extractLooseField(text, field) {
+  const re = new RegExp(`^[-*]?\\s*${field}\\s*:\\s*(.*)$`, 'mi');
+  const m = String(text ?? '').match(re);
+  return m ? m[1].trim() : '';
+}
+
+// The things `deriveConcern` says when there is nothing to say. A gate question
+// or a fix prompt that quotes one of these reads as a sentence with a hole in
+// it, so callers that would show it test against this set instead.
+export const NO_DETAIL = new Set(['none', '', 'no further detail provided', 'no further detail available']);
+
+export function hasDetail(text) {
+  return !NO_DETAIL.has(String(text ?? '').trim().toLowerCase());
+}
+
 export function deriveConcern(narrativeText) {
   const why = extractSection(narrativeText, SECTIONS.WHY_HANDOVER);
   if (why) return why;
   const issues = extractField(narrativeText, NARRATIVE_FIELDS.OPEN_ISSUES);
-  if (issues && issues.toLowerCase() !== 'none') return issues;
+  if (hasDetail(issues)) return issues;
   return 'no further detail provided';
 }
 
 export function deriveConcernFromHandoff(runDir, stage) {
   try {
-    const text = fs.readFileSync(path.join(runDir, `${stage}.md`), 'utf8');
+    const text = fs.readFileSync(path.join(runDir, HANDOFF_FILE[stage] || `${stage}.md`), 'utf8');
     return deriveConcern(text);
   } catch {
     return 'no further detail available';

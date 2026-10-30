@@ -97,6 +97,27 @@ export function seedState(ts, runDir, mode, args, currentStage, expectedHandoff)
     // The last action handed to the host, kept verbatim so a slip returns the
     // same bytes instead of a regeneration.
     pending_action: null,
+    // R-P2-1: the last validator findings per stage, injected into the prompts
+    // that fix them. Kept per stage so one stage's defects cannot be quoted at
+    // another. Cleared when that stage's artifact passes validation.
+    findings: {},
+    // R-P2-6: correction rounds spent on contract findings (VALIDATOR_STRIKES),
+    // separate from `retries`, which counts handoffs the driver could not read.
+    finding_rounds: {},
+    // R-P2-8: findings and pending documents queued for the next invoke of the
+    // stage that owns them. Stored rather than passed so a resume between the gate
+    // answer and the agent run still delivers them.
+    pending_findings: null,
+    pending_docs: null,
+    // A validator that threw is reported once here and never blocks the run.
+    validator_errors: {},
+    // R-P2-12: the gate view shown to the human, stored so a resume can prove it
+    // is showing the identical question rather than a reconstruction.
+    gate_view: null,
+    // R-P2-5: documents the user chose to leave un-synced at the docs gate.
+    docs_skipped: [],
+    // R-P2-11: set once the run produced its `done` summary.
+    completed: false,
     // R-P1-3: the defect block appended to this stage's next invoke.
     pending_correction: null,
     // Defects accumulated across retries, for the gate shown at the cap.

@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HANDOFF } from '../../scripts/forge/contract.mjs';
+import { ARTIFACTS, HANDOFF } from '../../scripts/forge/contract.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..', '..');
@@ -72,7 +72,60 @@ export function drive(verb, opts = {}) {
 
 // ---- handoff fixtures ----------------------------------------------------
 
-const NARRATIVE = (stage) => `\n## did\n\n- performed the stage\n\n## why-handover\n\nfixture payload\n`;
+// The narrative sections the contract validators read. `## state` carries
+// `tests:` because SC-coder-4 requires it of every coder that finishes; the
+// planner's `## did` carries a researcher bullet because SC-plan-7 requires the
+// dispatch. A fixture that omits either fails a check that has nothing to do
+// with the case under test.
+const STATE_SECTION = `\n## state\n\n- files-touched: src/fixture.mjs\n- tests: not-run\n- open-issues: none\n`;
+
+const NARRATIVE = (stage, why = 'fixture payload') =>
+  `\n## did\n\n- performed the stage\n` +
+  (stage === 'planner' ? '\n- researcher: how does the driver route? → contract.mjs, machine.mjs, gates.mjs\n' : '') +
+  STATE_SECTION +
+  `\n## why-handover\n\n${why}\n`;
+
+// ---- artifact fixtures ---------------------------------------------------
+
+// The files a stage is supposed to leave in the run directory, written to meet
+// their contract. The handoff JSON says what a stage concluded; these files are
+// what R-P2-1 checks it concluded from, so a fixture run that means to be clean
+// has to produce them too — otherwise every clean scenario reads as defective.
+// A scenario that wants a defective artifact writes its own (`writeArtifact`)
+// before the handoff, since these are only filled in when absent.
+
+const PLAN_FIXTURE = `# Plan\n
+## Context\n\nA fixture plan for the harness scenarios.\n\n## Scope\n\n- scripts/forge/**\n\n## Reachability\n\n| Symbol | Read / called at | In scope? |\n|---|---|---|\n| routeAfterStage | scripts/forge/machine.mjs:236 | yes |\n\n## Hazards\n\nnone\n\n## Requirements\n\n1. Behave as the scenarios expect.\n\n## Implementation steps\n\n1. No change — fixture only.\n\n## Existing patterns to reuse\n\n- scripts/forge/contract.mjs\n\n## Out of scope\n\n- Anything outside the run directory.\n\n## Open questions\n\n- [VERIFY] the fixture stays aligned with the contract\n`;
+
+const FINDINGS_FIXTURE = `# review findings\n\n## summary\n\noverall: clean\nfiles-reviewed: 2\n\n## per-file\n\n### scripts/forge/run.mjs\n\n- status: clean\n- needs-deeper-look: none\n\n### scripts/forge/machine.mjs\n\n- status: clean\n- needs-deeper-look: none\n`;
+
+const DOCS_AUDIT_FIXTURE = `# docs-updates\n\nrun: fixture\nchangelog: docs/changes/20260101-fixture.md\n\n## modified\n\n### README.md\n\n- grade: sure\n- lines: 3 (replaced)\n- change: fixture entry\n- why: contract requires the section\n\n## pending — needs user decision\n\nnone\n\n## skipped\n\n| Document | Reason |\n|---|---|\n| docs/changelog/20260101-older.md | append-only history |\n\n## design doc\n\nsource: docs/design.md\nfulfilled: yes\ngrade: sure\nstatus: draft → final\narchived: docs/archive/design.md\n`;
+
+// The same audit with one document the docs-writer could not grade. The entry
+// names the document and grades it (AGENTS: `Grade: blocked` / `needs user
+// input`), and the same path appears in the handoff's docs_pending — the
+// cross-check calls the two inconsistent when they disagree.
+const PENDING_DOCS_AUDIT = `# docs-updates\n\nrun: fixture\nchangelog: docs/changes/20260101-fixture.md\n\n## modified\n\n### README.md\n\n- grade: sure\n- lines: 3 (replaced)\n- change: fixture entry\n- why: contract requires the section\n\n## pending — needs user decision\n\n### docs/design.md\n\n- grade: needs user input\n- question: should the gate list block-seam decisions too, or stay with validation?\n\n## skipped\n\n| Document | Reason |\n|---|---|\n| docs/changelog/20260101-older.md | append-only history |\n\n## design doc\n\nsource: docs/design.md\nfulfilled: yes\ngrade: sure\nstatus: draft → final\narchived: docs/archive/design.md\n`;
+
+const ARTIFACT_FIXTURES = {
+  'plan.md': PLAN_FIXTURE,
+  'review-findings.md': FINDINGS_FIXTURE,
+  'docs-updates.md': DOCS_AUDIT_FIXTURE,
+};
+
+/** Write the contract-required artifacts of `stage` that are not present yet. */
+export function writeStageArtifacts(runDir, stage) {
+  const written = [];
+  for (const name of ARTIFACTS[stage] || []) {
+    const fixture = ARTIFACT_FIXTURES[name];
+    if (!fixture) continue;
+    const p = path.join(runDir, name);
+    if (fs.existsSync(p)) continue;
+    fs.writeFileSync(p, fixture, 'utf8');
+    written.push(name);
+  }
+  return written;
+}
 
 // Values for the handoff fields the contract marks required, so a fixture can
 // say only what a scenario is about. When a phase adds a required field, the
@@ -127,15 +180,18 @@ export function handoffPayload(stage, overrides = {}) {
  *
  * Pass `defaults: false` for a payload that is supposed to be incomplete — the
  * defect-reporting scenarios need the fields to actually be missing.
+ * Pass `artifacts: false` to keep the stage's other outputs absent, which is how
+ * a scenario asks "what happens when the plan file is missing?".
  */
-export function writeHandoff(runDir, stage, payload, { format = 'bare', defaults = true } = {}) {
+export function writeHandoff(runDir, stage, payload, { format = 'bare', defaults = true, artifacts = true, why = null } = {}) {
+  if (artifacts) writeStageArtifacts(runDir, stage);
   const p = path.join(runDir, `${stage}.md`);
   const body = JSON.stringify(defaults ? handoffPayload(stage, payload || {}) : payload, null, 2);
   const text =
     format === 'bare'
-      ? `${body}\n---\n${NARRATIVE(stage)}`
+      ? `${body}\n---\n${NARRATIVE(stage, why ?? undefined)}`
       : format === 'fenced'
-        ? `# ${stage} handoff\n\n\`\`\`json\n${body}\n\`\`\`\n\n## did\n\n- performed the stage\n\n## why-handover\n\nfixture payload\n`
+        ? `# ${stage} handoff\n\n\`\`\`json\n${body}\n\`\`\`\n\n## did\n\n- performed the stage\n\n## why-handover\n\n${why ?? 'fixture payload'}\n`
         : format === 'yaml'
           ? `---\nagent: ${stage}\nstatus: done\ncertainty: sure\n---\n\n## did\n\n- performed the stage\n`
           : (() => { throw new Error(`unknown handoff fixture format "${format}"`); })();
@@ -197,9 +253,9 @@ export function normalize(value, ctx) {
  * Run a scripted conversation against the driver and return the transcript.
  *
  * @param {Array} script  steps, each one of:
- *   { handoff: 'stage', payload, format }   write that stage's handoff
+ *   { handoff: 'stage', payload, format, why }  write that stage's handoff
  *   { answer: 'text' }                      answer the open gate
- *   { artifact: 'name' }                    write a file, no handoff
+ *   { artifact: 'name', text }              write a file, no handoff
  *   { expect: 'action' }                    assert next action name (recorded)
  * @returns {{steps: object[], transcript: string, runDir: string|null, error: string|null}}
  */
@@ -221,7 +277,7 @@ export function runScenario(script, { args = 'build a widget' } = {}) {
         error = `handoff already present for ${step.handoff}`;
         break;
       }
-      writeHandoff(started.runDir, step.handoff, step.payload, { format: step.format });
+      writeHandoff(started.runDir, step.handoff, step.payload, { format: step.format, why: step.why });
       const res = drive('next', { run: started.runDir, cwd });
       steps.push({ call: 'next', after: step.handoff, status: res.status, action: res.json });
       if (res.json?.action === 'error') error = res.json.error;
@@ -230,7 +286,7 @@ export function runScenario(script, { args = 'build a widget' } = {}) {
       steps.push({ call: 'next', answer: step.answer, status: res.status, action: res.json });
       if (res.json?.action === 'error') error = res.json.error;
     } else if (step.artifact) {
-      writeArtifact(started.runDir, step.artifact);
+      writeArtifact(started.runDir, step.artifact, step.text ?? 'fixture\n');
       steps.push({ call: 'artifact', name: step.artifact });
     }
   }
@@ -296,12 +352,53 @@ export const SCENARIOS = {
     { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs'] } },
     { handoff: 'qa-reviewer', payload: { ...SURE } },
     { answer: 'Approve' },
-    { handoff: 'test-writer', payload: { status: 'done', certainty: 'sure', test_result: 'fail' } },
+    // A failing run states its cause and escalates: SC-test-4 makes a bare
+    // `test_result: fail` a contract finding, and the reason is what the coder is
+    // told (R-P2-6).
+    {
+      handoff: 'test-writer',
+      payload: {
+        ...SURE,
+        status: 'escalate',
+        escalate_to: 'coder',
+        escalate_reason: 'source bug: parseConfig throws on an empty config (src/a.mjs:12)',
+        test_result: 'fail',
+      },
+    },
     { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs', 'src/fix.mjs'], summary: 'test failure fixed' } },
     { handoff: 'qa-reviewer', payload: { ...SURE, summary: 're-review after test fix' } },
     { answer: 'Approve' },
     { handoff: 'test-writer', payload: { ...SURE, test_result: 'pass' } },
     { handoff: 'docs-writer', payload: { ...SURE, changelog: 'docs/changes/20260101-widget.md' } },
+  ],
+  // Pending living docs (R-P2-5). The first docs pass grades one document as the
+  // user's call, so the run stops at `docs_sync` rather than finishing. Apply sends
+  // the list back to docs-writer, and the second pass closes the run.
+  'docs-apply': [
+    { handoff: 'planner', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs'] } },
+    { handoff: 'qa-reviewer', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'test-writer', payload: { ...SURE, test_result: 'pass' } },
+    { artifact: 'docs-updates.md', text: PENDING_DOCS_AUDIT },
+    { handoff: 'docs-writer', payload: { ...SURE, docs_pending: ['docs/design.md'] } },
+    { answer: 'Apply' },
+    { artifact: 'docs-updates.md', text: DOCS_AUDIT_FIXTURE },
+    { handoff: 'docs-writer', payload: { ...SURE, docs_pending: [], summary: 'pending document applied' } },
+  ],
+  // The same run answered the other way: Skip finishes it, and the summary says
+  // which documents were left un-synced (R-P2-11).
+  'docs-skip': [
+    { handoff: 'planner', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs'] } },
+    { handoff: 'qa-reviewer', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'test-writer', payload: { ...SURE, test_result: 'pass' } },
+    { artifact: 'docs-updates.md', text: PENDING_DOCS_AUDIT },
+    { handoff: 'docs-writer', payload: { ...SURE, docs_pending: ['docs/design.md'] } },
+    { answer: 'Skip' },
   ],
 };
 

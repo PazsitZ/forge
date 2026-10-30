@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handoffPayload } from './fake-host.mjs';
+import { handoffPayload, writeStageArtifacts } from './fake-host.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..', '..');
@@ -83,14 +83,29 @@ function writeState(runDir, overrides = {}) {
   return state;
 }
 
-/** Writes `<runDir>/<stage>.md` with a fenced ```json front-matter block plus optional `## heading` sections. */
-function writeHandoff(runDir, stage, frontMatter, sections = {}) {
+/**
+ * Writes `<runDir>/<stage>.md` with a fenced ```json block plus optional
+ * `## heading` sections, and the stage's other contract artifacts (plan file,
+ * review findings, docs audit) in a conforming shape.
+ *
+ * The artifacts come along because P2 checks them: a test about gate wording that
+ * left `plan.md` out would be a test about a missing plan file. Pass
+ * `{ artifacts: false }` (or write a defective artifact afterwards) when the
+ * artifact itself is the case under test.
+ */
+function writeHandoff(runDir, stage, frontMatter, sections = {}, { artifacts = true } = {}) {
   // Fixtures carry only what each test is about; the rest of the contract-
   // required fields come from handoffPayload so that P1's schema validation
   // rejects the thing under test and nothing else. `certainty` is never filled.
+  if (artifacts) writeStageArtifacts(runDir, stage);
   const fm = '```json\n' + JSON.stringify(handoffPayload(stage, frontMatter || {}), null, 2) + '\n```';
   let body = fm + '\n\n---\n\n';
-  for (const [heading, text] of Object.entries(sections)) {
+  const all = {
+    state: '- files-touched: src/fixture.mjs\n- tests: not-run\n- open-issues: none',
+    ...(stage === 'planner' ? { did: '- performed the stage\n- researcher: how is this built? → contract.mjs, machine.mjs, run.mjs' } : {}),
+    ...sections,
+  };
+  for (const [heading, text] of Object.entries(all)) {
     body += `## ${heading}\n${text}\n\n`;
   }
   fs.writeFileSync(path.join(runDir, `${stage}.md`), body, 'utf8');
@@ -366,9 +381,13 @@ test('processAfterPlanner: certainty sure -> plan_approval ask_user, no Note suf
   assert.equal(r.json.question, 'Plan ready for review — how would you like to proceed?');
   assert.equal(r.json.follow_up, 'What corrections should the planner make?');
   assert.deepEqual(r.json.options, ['Approve', 'Revise', 'Abort']);
+  // P2: no contract findings, but the plan's open questions still reach the human,
+  // and the gate points at the plan file rather than pasting it in.
+  assert.deepEqual(r.json.digest, ['open question: [VERIFY] the fixture stays aligned with the contract']);
+  assert.equal(r.json.present_first.path, path.join(runDir, 'plan.md'));
 });
 
-test('processAfterPlanner: certainty unsure -> plan_approval ask_user with Note + why-handover concern', () => {
+test('processAfterPlanner: certainty unsure -> plan_approval naming the concern, no enum names shown', () => {
   const runDir = freshDir();
   writeState(runDir);
   writeHandoff(runDir, 'planner', { status: 'done', certainty: 'unsure' }, { 'why-handover': 'Ambiguous requirement about auth scope.' });
@@ -376,8 +395,9 @@ test('processAfterPlanner: certainty unsure -> plan_approval ask_user with Note 
   assert.equal(r.json.action, 'ask_user');
   assert.equal(
     r.json.question,
-    'Plan ready for review — how would you like to proceed? Note: planner flagged certainty=unsure — Ambiguous requirement about auth scope.'
+    'The planner is not fully confident: Ambiguous requirement about auth scope. How would you like to proceed?'
   );
+  assert.doesNotMatch(r.json.question, /certainty|unsure/);
 });
 
 test('plan_approval Approve -> invoke coder-implement, run_dir/args rendered, no leftover placeholders', () => {
@@ -513,7 +533,7 @@ test('processAfterCoder: certainty unsure (not escalating) -> coder_unsure with 
   assert.equal(r.json.action, 'ask_user');
   assert.equal(
     r.json.question,
-    'The coder finished with certainty=unsure. Unsure whether retry logic handles the edge case. How would you like to proceed?'
+    'The coder finished without full certainty: Unsure whether retry logic handles the edge case. How would you like to proceed?'
   );
   assert.equal(r.json.follow_up, 'What clarification should the coder receive?');
 });
@@ -593,22 +613,23 @@ test('processAfterQaReviewer: escalate-to-coder cap reached -> dynamic count+rea
   assert.equal(r.json.question, 'The qa-reviewer has sent this back to the coder 3 times over: still broken. How would you like to proceed?');
 });
 
-test('processAfterQaReviewer: certainty sure -> review_approval, no Note suffix', () => {
+test('processAfterQaReviewer: certainty sure -> review_approval carrying the findings verdict', () => {
   const runDir = freshDir();
   writeState(runDir, { current_stage: 'qa-reviewer', awaiting: 'agent_handoff', expected_handoff: 'qa-reviewer.md' });
   writeHandoff(runDir, 'qa-reviewer', { status: 'done', certainty: 'sure' }, {});
   const r = drive(['next', '--run', runDir]);
-  assert.equal(r.json.question, 'Review findings ready — how would you like to proceed?');
+  assert.equal(r.json.question, 'The review is in (clean). How would you like to proceed?');
+  assert.deepEqual(r.json.digest, ['review verdict: clean']);
 });
 
-test('processAfterQaReviewer: certainty unsure -> review_approval with high-risk Note', () => {
+test('processAfterQaReviewer: certainty unsure -> review_approval naming the reviewer concern', () => {
   const runDir = freshDir();
   writeState(runDir, { current_stage: 'qa-reviewer', awaiting: 'agent_handoff', expected_handoff: 'qa-reviewer.md' });
   writeHandoff(runDir, 'qa-reviewer', { status: 'done', certainty: 'unsure' }, { 'why-handover': 'unclear blast radius of change X' });
   const r = drive(['next', '--run', runDir]);
   assert.equal(
     r.json.question,
-    'Review findings ready — how would you like to proceed? Note: qa-reviewer flagged a high-risk concern (certainty=unsure) — unclear blast radius of change X'
+    'The review is in (clean) but the reviewer is not fully confident: unclear blast radius of change X. How would you like to proceed?'
   );
 });
 
@@ -674,7 +695,7 @@ test('processAfterTestWriter: certainty unsure (pass, no escalate) -> testwriter
   assert.equal(r.json.action, 'ask_user');
   assert.equal(
     r.json.question,
-    'The test-writer finished with certainty=unsure. coverage feels thin How would you like to proceed?'
+    'The test-writer finished without full certainty: coverage feels thin. How would you like to proceed?'
   );
 });
 
@@ -828,16 +849,19 @@ test('resume parity: plan_approval, certainty sure -> resumed question byte-for-
   assert.equal(resumed.json.action, 'ask_user');
   assert.equal(resumed.json.question, live.json.question);
   assert.equal(resumed.json.question, 'Plan ready for review — how would you like to proceed?');
+  // P2: parity covers the whole view, not just the question line.
+  assert.deepEqual(resumed.json.digest, live.json.digest);
+  assert.deepEqual(resumed.json.present_first, live.json.present_first);
 });
 
-test('resume parity: plan_approval, certainty unsure -> resumed question byte-for-byte equals the live question (with Note suffix)', () => {
+test('resume parity: plan_approval, certainty unsure -> resumed question byte-for-byte equals the live question (concern included)', () => {
   const runDir = freshDir();
   writeState(runDir, { current_stage: 'planner', awaiting: 'agent_handoff', expected_handoff: 'planner.md' });
   writeHandoff(runDir, 'planner', { status: 'done', certainty: 'unsure' }, { 'why-handover': 'Scope of the auth change is ambiguous.' });
   const live = drive(['next', '--run', runDir]);
   const resumed = drive(['start', '--args', runDir]);
   assert.equal(resumed.json.question, live.json.question);
-  assert.match(resumed.json.question, /Note: planner flagged certainty=unsure — Scope of the auth change is ambiguous\./);
+  assert.match(resumed.json.question, /not fully confident: Scope of the auth change is ambiguous\./);
 });
 
 test('resume parity: coder_unsure -> resumed question byte-for-byte equals the live question (always includes concern, no certainty gating)', () => {
@@ -849,28 +873,28 @@ test('resume parity: coder_unsure -> resumed question byte-for-byte equals the l
   assert.equal(resumed.json.question, live.json.question);
   assert.equal(
     resumed.json.question,
-    'The coder finished with certainty=dont-know. Not sure the cache invalidation is correct. How would you like to proceed?'
+    'The coder finished without full certainty: Not sure the cache invalidation is correct. How would you like to proceed?'
   );
 });
 
-test('resume parity: review_approval, certainty sure -> no Note suffix, matches live', () => {
+test('resume parity: review_approval, certainty sure -> verdict line, matches live', () => {
   const runDir = freshDir();
   writeState(runDir, { current_stage: 'qa-reviewer', awaiting: 'agent_handoff', expected_handoff: 'qa-reviewer.md' });
   writeHandoff(runDir, 'qa-reviewer', { status: 'done', certainty: 'sure' }, {});
   const live = drive(['next', '--run', runDir]);
   const resumed = drive(['start', '--args', runDir]);
   assert.equal(resumed.json.question, live.json.question);
-  assert.equal(resumed.json.question, 'Review findings ready — how would you like to proceed?');
+  assert.equal(resumed.json.question, 'The review is in (clean). How would you like to proceed?');
 });
 
-test('resume parity: review_approval, certainty unsure -> matches live, high-risk Note wording', () => {
+test('resume parity: review_approval, certainty unsure -> matches live, reviewer concern wording', () => {
   const runDir = freshDir();
   writeState(runDir, { current_stage: 'qa-reviewer', awaiting: 'agent_handoff', expected_handoff: 'qa-reviewer.md' });
   writeHandoff(runDir, 'qa-reviewer', { status: 'done', certainty: 'unsure' }, { 'why-handover': 'Auth bypass risk not fully ruled out.' });
   const live = drive(['next', '--run', runDir]);
   const resumed = drive(['start', '--args', runDir]);
   assert.equal(resumed.json.question, live.json.question);
-  assert.match(resumed.json.question, /flagged a high-risk concern \(certainty=unsure\) — Auth bypass risk not fully ruled out\./);
+  assert.match(resumed.json.question, /not fully confident: Auth bypass risk not fully ruled out\./);
 });
 
 test('resume parity: testwriter_unsure -> matches live', () => {
@@ -890,7 +914,7 @@ test('concern derivation precedence on a resumed coder_unsure question: why-hand
     runDir,
     'coder',
     { status: 'done', certainty: 'unsure' },
-    { state: '- open-issues: some other issue text', 'why-handover': 'The why-handover text wins.' }
+    { state: '- tests: not-run\n- open-issues: some other issue text', 'why-handover': 'The why-handover text wins.' }
   );
   drive(['next', '--run', runDir]);
   const resumed = drive(['start', '--args', runDir]);
@@ -901,28 +925,29 @@ test('concern derivation precedence on a resumed coder_unsure question: why-hand
 test('concern derivation precedence on a resumed coder_unsure question: falls back to open-issues when why-handover is absent', () => {
   const runDir = freshDir();
   writeState(runDir, { current_stage: 'coder', awaiting: 'agent_handoff', expected_handoff: 'coder.md' });
-  writeHandoff(runDir, 'coder', { status: 'done', certainty: 'unsure' }, { state: '- open-issues: retry count is hardcoded' });
+  writeHandoff(runDir, 'coder', { status: 'done', certainty: 'unsure' }, { state: '- tests: not-run\n- open-issues: retry count is hardcoded' });
   drive(['next', '--run', runDir]);
   const resumed = drive(['start', '--args', runDir]);
   assert.match(resumed.json.question, /retry count is hardcoded/);
 });
 
-test('concern derivation precedence on a resumed coder_unsure question: falls back to default text when neither section is present', () => {
+test('concern derivation: nothing to quote is left out of the question, not spelled out', () => {
   const runDir = freshDir();
   writeState(runDir, { current_stage: 'coder', awaiting: 'agent_handoff', expected_handoff: 'coder.md' });
   writeHandoff(runDir, 'coder', { status: 'done', certainty: 'unsure' }, {});
   drive(['next', '--run', runDir]);
   const resumed = drive(['start', '--args', runDir]);
-  assert.match(resumed.json.question, /no further detail provided/);
+  assert.equal(resumed.json.question, 'The coder finished without full certainty. How would you like to proceed?');
+  assert.doesNotMatch(resumed.json.question, /no further detail/);
 });
 
-test('concern derivation: open-issues literally "none" does not count as a concern -> falls back to default text', () => {
+test('concern derivation: open-issues literally "none" does not count as a concern', () => {
   const runDir = freshDir();
   writeState(runDir, { current_stage: 'coder', awaiting: 'agent_handoff', expected_handoff: 'coder.md' });
-  writeHandoff(runDir, 'coder', { status: 'done', certainty: 'unsure' }, { state: '- open-issues: None' });
+  writeHandoff(runDir, 'coder', { status: 'done', certainty: 'unsure' }, { state: '- tests: not-run\n- open-issues: None' });
   drive(['next', '--run', runDir]);
   const resumed = drive(['start', '--args', runDir]);
-  assert.match(resumed.json.question, /no further detail provided/);
+  assert.doesNotMatch(resumed.json.question, /none|no further detail/i);
 });
 
 test('resume: missing handoff file at resume time falls back to the gate\'s generic question (no crash)', () => {
@@ -953,7 +978,7 @@ for (const gate of ['plan_revise_cap', 'planner_escalation_cap', 'coder_clarify_
   });
 }
 
-test('resume: dual-path cap gate gap — dynamic auto-escalate question live vs. generic-only on resume (documented current behavior, not a bug)', () => {
+test('resume: cap gate with a dynamic reason — resumed question matches live (P2 closes the gap)', () => {
   const runDir = freshDir();
   writeState(runDir, {
     current_stage: 'coder',
@@ -967,8 +992,8 @@ test('resume: dual-path cap gate gap — dynamic auto-escalate question live vs.
 
   const resumed = drive(['start', '--args', runDir]);
   assert.equal(resumed.json.action, 'ask_user');
-  assert.equal(resumed.json.question, 'The planner escalation limit (3) has been reached. How would you like to proceed?');
-  assert.notEqual(resumed.json.question, live.json.question, 'cap gates intentionally fall back to generic text on resume, even for dynamic auto-escalate hits');
+  assert.equal(resumed.json.question, live.json.question, 'the stored view is re-presented, so the reason the human already read survives');
+  assert.match(resumed.json.question, /dynamic reason text/);
 });
 
 test('resume: unknown/null gate with awaiting=="user_response" -> error action, exit 1', () => {

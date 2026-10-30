@@ -30,8 +30,10 @@ export const STAGES = {
 export const STAGE_ORDER = [STAGES.PLANNER, STAGES.CODER, STAGES.QA_REVIEWER, STAGES.TEST_WRITER, STAGES.DOCS_WRITER];
 
 // DRIVER: doResume scanOrder — handoff presence, most-advanced first.
-// `DOCS_WRITER` is absent on purpose: a docs handoff means the run is over.
-export const RESUME_SCAN_ORDER = [STAGES.TEST_WRITER, STAGES.QA_REVIEWER, STAGES.CODER, STAGES.PLANNER];
+// `DOCS_WRITER` leads (R-P2-7): a docs handoff does not always mean the run is
+// over — pending living docs reopen the sync gate, so a resume has to read it
+// rather than declare the directory finished.
+export const RESUME_SCAN_ORDER = [STAGES.DOCS_WRITER, STAGES.TEST_WRITER, STAGES.QA_REVIEWER, STAGES.CODER, STAGES.PLANNER];
 
 // DRIVER: seedState escalations key list. docs-writer never escalates.
 export const ESCALATION_STAGES = [STAGES.PLANNER, STAGES.CODER, STAGES.QA_REVIEWER, STAGES.TEST_WRITER];
@@ -110,15 +112,18 @@ export const ARTIFACTS = {
   [STAGES.DOCS_WRITER]: [RUN_FILES.DOCS_UPDATES, HANDOFF_FILE[STAGES.DOCS_WRITER]],
 };
 
-// DRIVER: composeSummary log list — display order, review-findings between
-// qa-reviewer and test-writer.
+// DRIVER: composeSummary log list — display order, each stage's artifact beside the
+// log that produced it (plan with planner, review-findings with qa-reviewer,
+// docs-updates with docs-writer), and only files that exist are listed.
 export const SUMMARY_LOG_FILES = [
   HANDOFF_FILE[STAGES.PLANNER],
+  RUN_FILES.PLAN,
   HANDOFF_FILE[STAGES.CODER],
   HANDOFF_FILE[STAGES.QA_REVIEWER],
   RUN_FILES.REVIEW_FINDINGS,
   HANDOFF_FILE[STAGES.TEST_WRITER],
   HANDOFF_FILE[STAGES.DOCS_WRITER],
+  RUN_FILES.DOCS_UPDATES,
 ];
 
 // ---- handoff contract (SC-handoff-1..4) ---------------------------------
@@ -253,6 +258,8 @@ export const OPTION = {
   FIX: 'Fix',
   FIX_ISSUE: 'Fix issue',
   RETRY: 'Retry',
+  APPLY: 'Apply',
+  SKIP: 'Skip',
   TREAT_AS_IDEA: 'Treat as an idea',
 };
 
@@ -274,27 +281,34 @@ export const GATES = {
     followUp: 'What corrections should the planner make?',
     genericQuestion: 'Plan ready for review — how would you like to proceed?',
     artifact: RUN_FILES.PLAN,
+    heading: 'Plan',
     stage: STAGES.PLANNER,
     // R-P1-7: what an unmatchable answer means here. A free-text reply at a
     // stage gate is the user giving feedback, so it takes the rework branch.
     free_text: OPTION.REVISE,
   },
+  // The cap gates list no `free_text` on purpose (R-P2-7): there is no rework left
+  // to interpret an unmatchable answer into, so it is refused and the gate is
+  // re-emitted. Writing `null` says that was decided, not forgotten.
   plan_revise_cap: {
     header: 'Plan revision limit reached',
     options: [OPTION.PROCEED_ANYWAY, OPTION.ABORT],
     genericQuestion: 'The plan revision limit (3) has been reached. How would you like to proceed?',
+    free_text: null,
   },
   planner_escalation_cap: {
     header: 'Escalation limit reached',
     options: [OPTION.PROCEED_ANYWAY, OPTION.ABORT],
     genericQuestion: 'The planner escalation limit (3) has been reached. How would you like to proceed?',
+    free_text: null,
   },
   coder_unsure: {
     header: 'Coder uncertain',
     options: [OPTION.GO_BACK_TO_PLANNER, OPTION.PROCEED_ANYWAY, OPTION.CLARIFY],
     followUp: 'What clarification should the coder receive?',
     genericQuestion: 'The coder finished without full certainty. How would you like to proceed?',
-    artifact: 'coder.md',
+    artifact: HANDOFF_FILE[STAGES.CODER],
+    heading: 'Coder handoff',
     stage: STAGES.CODER,
     free_text: OPTION.CLARIFY,
   },
@@ -302,6 +316,7 @@ export const GATES = {
     header: 'Clarify limit reached',
     options: [OPTION.PROCEED_ANYWAY, OPTION.ABORT],
     genericQuestion: 'The coder clarify limit (3) has been reached. How would you like to proceed?',
+    free_text: null,
   },
   review_approval: {
     header: 'Review approval',
@@ -309,6 +324,7 @@ export const GATES = {
     followUp: 'What fix instruction should the coder apply?',
     genericQuestion: 'Review findings ready — how would you like to proceed?',
     artifact: RUN_FILES.REVIEW_FINDINGS,
+    heading: 'Review findings',
     stage: STAGES.QA_REVIEWER,
     free_text: OPTION.FIX,
   },
@@ -316,17 +332,20 @@ export const GATES = {
     header: 'Fix limit reached',
     options: [OPTION.PROCEED_ANYWAY, OPTION.ABORT],
     genericQuestion: 'The coder fix limit (3) has been reached. How would you like to proceed?',
+    free_text: null,
   },
   testwriter_cap: {
     header: 'Fix limit reached',
     options: [OPTION.PROCEED_ANYWAY, OPTION.ABORT],
     genericQuestion: 'The test-writer fix limit (3) has been reached. How would you like to proceed?',
+    free_text: null,
   },
   testwriter_unsure: {
     header: 'Test-writer uncertain',
     options: [OPTION.PROCEED_ANYWAY, OPTION.FIX_ISSUE, OPTION.ABORT],
     genericQuestion: 'The test-writer finished without full certainty. How would you like to proceed?',
-    artifact: 'test-writer.md',
+    artifact: HANDOFF_FILE[STAGES.TEST_WRITER],
+    heading: 'Test-writer handoff',
     stage: STAGES.TEST_WRITER,
     free_text: OPTION.FIX_ISSUE,
   },
@@ -334,6 +353,10 @@ export const GATES = {
     header: 'Agent output invalid',
     options: [OPTION.RETRY, OPTION.PROCEED_ANYWAY, OPTION.ABORT],
     genericQuestion: `The last ${RETRY_CAP} handoffs for this stage were rejected. How would you like to proceed?`,
+    // The artifact differs per stage, so this gate names no `artifact`: the
+    // builder resolves it from the stage that was rejected (R-P2-4).
+    heading: 'Rejected handoff',
+    free_text: null,
   },
 };
 
@@ -345,6 +368,21 @@ export const AMBIGUITY_GATE = {
   id: 'mode_ambiguous',
   header: 'Ambiguous input',
   options: [OPTION.TREAT_AS_IDEA, OPTION.ABORT],
+};
+
+// R-P2-5: the docs gate is new to the auto path (P4 consumes it), so its option
+// labels are exactly master's `Apply`/`Skip`/`Abort` — policy-auto.mjs maps them
+// without a special case. `free_text` = Apply: a typed answer at this gate is an
+// answer to the pending questions, which is what Apply means here.
+GATES.docs_sync = {
+  header: 'Docs sync',
+  options: [OPTION.APPLY, OPTION.SKIP, OPTION.ABORT],
+  followUp: 'How should each pending document be updated?',
+  genericQuestion: 'Living docs need a decision — how would you like to proceed?',
+  artifact: RUN_FILES.DOCS_UPDATES,
+  heading: 'Living-doc sync audit',
+  stage: STAGES.DOCS_WRITER,
+  free_text: OPTION.APPLY,
 };
 
 export const GATE_ID = Object.fromEntries(Object.keys(GATES).map((id) => [id, id]));
@@ -367,3 +405,108 @@ export const GATE_HANDOFF_STAGE = Object.fromEntries(
     .filter(([, gate]) => gate.stage !== undefined)
     .map(([id, gate]) => [id, gate.stage]),
 );
+
+// ---- artifact contracts (SC-planner / SC-coder / SC-qa / SC-test / SC-docs) --
+
+// The stage whose gate a validated handoff faces. Validation failure opens THIS
+// gate with the certainty reported as overridden (R-P2-2); it does not route
+// anywhere else, and it does not reach `agent_output_invalid` — that gate is for
+// handoffs the driver cannot read at all.
+export const GATE_FOR_STAGE = {
+  [STAGES.PLANNER]: GATE_ID.plan_approval,
+  [STAGES.CODER]: GATE_ID.coder_unsure,
+  [STAGES.QA_REVIEWER]: GATE_ID.review_approval,
+  [STAGES.TEST_WRITER]: GATE_ID.testwriter_unsure,
+  [STAGES.DOCS_WRITER]: GATE_ID.docs_sync,
+};
+
+// SC-planner-1. gate.sh's list minus `Hazards`, which `agents/planner.md` requires
+// ("never leave the section out"), so the agent spec decides: 8 sections.
+export const PLAN_SECTIONS = [
+  'Context',
+  'Scope',
+  'Reachability',
+  'Hazards',
+  'Requirements',
+  'Implementation steps',
+  'Out of scope',
+  'Open questions',
+];
+
+// SC-planner-3: `## Hazards` either has rows or says this word. Not empty — the
+// difference between "no obstacle" and "I did not look" is the whole section.
+export const PLAN_HAZARDS_NONE = 'none';
+
+// SC-planner-5, ported from gate.sh's `grep -qP '^\s*[-*]\s*researcher\s*:'`.
+export const PLAN_RESEARCHER_DISPATCH = /^\s*[-*]\s*researcher\s*:/;
+
+// SC-planner-4. `[BLOCKING]` warns a human and blocks `sure`; it does not abort
+// the run (R-P2-3 — gate.sh aborts, and it has no human on the line).
+export const OPEN_QUESTION_TAGS = { BLOCKING: '[BLOCKING]', VERIFY: '[VERIFY]' };
+
+// SC-planner-2. gate.sh counts a row as marked NO with `\bNO\b` in a table row;
+// the plan template shows the cell as `**NO — add**`, so the match is on the word,
+// case-insensitive, inside a `|`-delimited row.
+export const REACHABILITY_VERDICT = { YES: 'yes', NO: 'no' };
+
+// SC-qa-1..3. The plan index writes `## Verdict`; `agents/qa-reviewer.md` writes
+// `## summary` with an `overall:` line, and the agent file is the authority, so
+// these are its spellings (same call as the docs field names — align to master).
+export const REVIEW = {
+  SUMMARY: 'summary',
+  OVERALL: 'overall',
+  CLEAN: 'clean',
+  ISSUES_FOUND: 'issues-found',
+  PER_FILE: 'per-file',
+  NEEDS_DEEPER_LOOK: 'needs-deeper-look',
+};
+
+// SC-docs-3: the audit log's own sections (agents/docs-writer.md Part D).
+export const DOCS_AUDIT_SECTIONS = {
+  MODIFIED: 'modified',
+  PENDING: 'pending',
+  SKIPPED: 'skipped',
+  DESIGN_DOC: 'design doc',
+};
+
+// SC-docs-1: the changelog lives in the changes directory, not the run directory.
+// `{docs-dir}` is a bootstrap placeholder, so the check is on the directory
+// component, not a project path.
+export const CHANGELOG_DIR = '{docs-dir}/changes';
+
+// A validator failure buys ONE correction round. A second failure goes to the
+// human with the defect list (R-P2-2, AC-P2-6): a validator that is wrong about
+// an artifact costs one extra subagent call, not `RETRY_CAP` of them.
+export const VALIDATOR_STRIKES = 1;
+
+// R-P2-8: findings ride under their own heading, ahead of the user's own
+// correction, so a defect cannot be lost behind prose.
+export const FINDINGS_HEADING = '## Validator findings';
+
+// Which stage's contract findings belong in which rework prompt. The planner
+// fixing a plan needs the plan's findings; the coder fixing review findings needs
+// the review's — a repair agent that has to re-derive the defect re-derives it
+// wrong.
+export const FINDINGS_FOR_TEMPLATE = {
+  [TEMPLATES.PLANNER_REVISE]: STAGES.PLANNER,
+  // Every coder fix prompt names the findings it is a response to (R-P2-8): the
+  // review the human is answering, or the test pass that failed. Findings are
+  // refreshed on each accepted handoff, so what is mapped is what the stage saw.
+  [TEMPLATES.CODER_FIX_REVIEW]: STAGES.QA_REVIEWER,
+  [TEMPLATES.CODER_FIX_USER]: STAGES.QA_REVIEWER,
+  [TEMPLATES.CODER_FIX_TESTBUG]: STAGES.TEST_WRITER,
+};
+
+// R-P2-5: the Apply path re-invokes docs-writer with the list it must resolve.
+// The heading is a driver-side block, not a template placeholder, because the
+// first pass has no pending list and an unfilled `{pending_docs}` would reach the
+// agent literally.
+export const PENDING_DOCS_HEADING = '## Pending documents';
+
+// Digest bloat is a named phase hazard: problems and open questions, one line
+// each, never file contents. Overflow is counted, not silently dropped.
+export const DIGEST_MAX_LINES = 20;
+
+// The `certainty_override` field value (R-P2-2). A function, so no source file
+// outside this one carries the arrow.
+export const CERTAINTY_OVERRIDE = (from, to) => `${from} -> ${to}`;

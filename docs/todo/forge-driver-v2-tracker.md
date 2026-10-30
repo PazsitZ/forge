@@ -18,18 +18,21 @@ to `master` only when **all** its ACs are green.
 | Take 1 (C3) | committed on branch; 81 tests pass; **F1–F18 unfixed**, abandoned as WIP/buggy |
 | v2 design (D1–D15) | done — `docs/todo/forge-driver-v2-design.md` |
 | v2 plan (P0–P5) | done — `docs/todo/forge-driver-v2-plan.md` + `docs/todo/phases/` |
-| `scripts/forge/` modules | **9 of 13** — contract, config, util, state, handoff, templates, gates, machine, run. Missing: `config.mjs` (user settings, P4), and P2/P3 splits |
+| `scripts/forge/` modules | **11 present** — contract, util, paths, state, handoff, interpret, render, gates, validators, machine, run. Still owed from the plan's layout: `ledger.mjs`/`log.mjs` (P3), `config.mjs` + `policy-*.mjs` (P4) |
+| stage validators | **done** (P2) — `scripts/forge/validators.mjs`, five stages, read-only, one correction round then the stage's gate |
 | `scripts/forge.json` | **not started** |
 | `tests/scripts/fake-host.mjs` harness | **done** — plus `record-golden.mjs` and 5 golden transcripts |
-| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **landed** — phase 0 implemented, 1–5 skipped stubs carrying their scenario lists |
+| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **landed** — phases 0–2 implemented (8 + 14 + 18 scenarios), 3–5 skipped stubs carrying their scenario lists |
 | `hooks/tool_guard.py` | **not started** |
 | branch vs `master` | **rebased onto `dfe0b41`** (master tip, incl. explore-space skill) — step 0 done |
 
-**Current position: P0 complete except for the two items needing P4 or a human reviewer.**
-7 / 69 ACs met (P0-1..7), AC-P0-8 partial (`forge.json` row awaits D8). Acceptance scenarios:
-8 implemented in `tests/scripts/acceptance/phase-0.test.mjs`, 61 landed skipped for P1–P5 per
-R-P0-6. Suite: `node --test` → 96 pass / 61 skipped / 0 fail (81 legacy + 7 contract consistency +
-8 P0). Legacy 81/81 and all five goldens byte-identical throughout.
+**Current position: P2 complete — the driver validates, shows the artifact it asks about, and no
+longer ends a run when docs are still owed.**
+36 / 69 ACs met (P0-1..7, P1-1..14, P2-1..15; AC-P0-8 stays partial — the `forge.json` row awaits
+D8). Acceptance scenarios: 40 implemented across phases 0–2 (8 + 14 + 18), 32 landed skipped for
+P3–P5 per R-P0-6.
+Suite: 126 pass / 32 skipped / 0 fail. Legacy 78/78, contract 8/8, goldens re-baselined once P2
+changed `ask_user` and `done` shapes on purpose.
 
 ---
 
@@ -61,7 +64,7 @@ yes · `git diff master -- agents/` = dispatcher deletion only.
 |---|---|---|
 | ~~Template names a deleted skill~~ — **fixed 2026-10-30**: planner prompt now `skill: interview-me` | `scripts/prompts/planner-idea-first.md:1` | done (was F13 live) |
 | ~~Template uses an undefined placeholder~~ — **fixed 2026-10-30**: `{changelog-dir}` → `{docs-dir}/changes`, the same bootstrap-resolved mechanism as `{workflow-dir}`; the test that asserted the literal token now asserts the new path and forbids the old one | `scripts/prompts/docs-writer.md:1`, `tests/scripts/test_forge-driver.mjs:681` | done (was F13 live) |
-| **Still open** — docs-writer prompt covers only master's Part A (changelog); no `{living-docs-dir}`, design-doc closure, or `docs-updates.md` audit log | `grep -rln '{living-docs-dir}' scripts/` → empty | P0 AC-P0-5 re-derivation + P2 R9 |
+| ~~docs-writer prompt covers only master's Part A~~ — **fixed 2026-10-30 (P2)**: prompt now names Parts A–D, `{living-docs-dir}`, design-doc closure and the `docs-updates.md` audit log, and passes `planner.md` (carries `source_doc`), which it omitted | `scripts/prompts/docs-writer.md` | done |
 | `.gitignore` now ignores `assets/pipeline.py` and `docs/lessons/`, which **AC-P5-6 requires tracked** | `git status --ignored` shows `!! assets/pipeline.py`, `!! docs/lessons/` | P5 (or a small P4 rule change) |
 | v2 planning docs are tracked while sibling `docs/todo/*` files are ignored by master's `/docs/todo/` rule — inconsistent state | `docs/todo/20261022-*`, `paralell-coder.md`, `archive/` show `!!` | P5 hygiene decision |
 | `commands/forge-autopilot.md` is **untracked**, but AC-P0-7 says "mark it deprecated in its first five lines" — untracked cannot be marked | `git status` | P0: commit then stamp, or amend the AC |
@@ -208,23 +211,50 @@ Goal: per-stage validators, certainty override, plan validation, docs-writer A�
 `docs_sync`, artifacts at gates, resume. Decisions: D5, D7.
 Closes: F4, F5, F6, F14, H4. Depends: P1.
 
-- [ ] AC-P2-1 — `plan.md` missing `## Reachability` → problems + `certainty_override: sure->unsure`
-- [ ] AC-P2-2 — Reachability verdict `no` = defect naming the row; blocks `sure`
-- [ ] AC-P2-3 — `[BLOCKING]` open question flagged in digest; `Approve` works; trail records it
-- [ ] AC-P2-4 — `planner.md` with no `- researcher:` bullet = defect in digest
-- [ ] AC-P2-5 — after validation failure, `Revise` prompt has `## Validator findings` + user correction
-- [ ] AC-P2-6 — qa `certainty: sure` + empty findings → re-invoke once, then gate with defect list
-- [ ] AC-P2-7 — `review_approval` carries `present_first` → `review-findings.md` + digest w/ verdict
-- [ ] AC-P2-8 — `test_result: fail` + source cause → `coder-fix-testbug` with non-empty reason
-- [ ] AC-P2-9 — docs `certainty: dont-know` → `docs_sync` (Apply/Skip/Abort); not `done`
-- [ ] AC-P2-10 — `Apply` re-invokes docs-writer with pending list; clean 2nd handoff → `done`
-- [ ] AC-P2-11 — `Skip` → `done`; summary lists skipped docs under pending
-- [ ] AC-P2-12 — `done` summary: files, test result, changelog, living docs applied+pending, design doc, log list
-- [ ] AC-P2-13 — resume completed run → summary, no agent re-invoke
-- [ ] AC-P2-14 — resume dir whose newest artifact is `docs-writer.md` → reconstruct `docs_sync`
-- [ ] AC-P2-15 — each gate's resumed question + digest byte-identical to live (incl. validator override)
+- [x] AC-P2-1 — `plan.md` missing `## Reachability` → problems + `certainty_override: sure->unsure`
+- [x] AC-P2-2 — Reachability verdict `no` = defect naming the row; blocks `sure`
+- [x] AC-P2-3 — `[BLOCKING]` open question flagged in digest; `Approve` works; trail records it
+- [x] AC-P2-4 — `planner.md` with no `- researcher:` bullet = defect in digest
+- [x] AC-P2-5 — after validation failure, `Revise` prompt has `## Validator findings` + user correction
+- [x] AC-P2-6 — qa `certainty: sure` + empty findings → re-invoke once, then gate with defect list
+- [x] AC-P2-7 — `review_approval` carries `present_first` → `review-findings.md` + digest w/ verdict
+- [x] AC-P2-8 — `test_result: fail` + source cause → `coder-fix-testbug` with non-empty reason
+- [x] AC-P2-9 — docs `certainty: dont-know` → `docs_sync` (Apply/Skip/Abort); not `done`
+- [x] AC-P2-10 — `Apply` re-invokes docs-writer with pending list; clean 2nd handoff → `done`
+- [x] AC-P2-11 — `Skip` → `done`; summary lists skipped docs (own section, see deviations)
+- [x] AC-P2-12 — `done` summary: files, test result, changelog, living docs applied+pending, design doc, log list
+- [x] AC-P2-13 — resume completed run → summary, no agent re-invoke
+- [x] AC-P2-14 — resume dir whose newest artifact is `docs-writer.md` → reconstruct `docs_sync`
+- [x] AC-P2-15 — each gate's resumed question + digest byte-identical to live (incl. validator override)
 
-**Phase gate:** all 15 green → merge.
+### Verification (2026-10-30)
+
+| Check | Result |
+| --- | --- |
+| `tests/scripts/acceptance/phase-2.test.mjs` | 18/18 (15 ACs + free-text-at-docs, gate-field carriage, template placeholders), zero skipped |
+| Full suite `node --test tests/scripts/*.test.mjs tests/scripts/acceptance/*.test.mjs` | 126 pass / 0 fail / 32 skipped (P3–P5 stubs) |
+| Legacy `forge-driver.test.mjs` | 78/78 |
+| Contract consistency `contract.test.mjs` | 8/8 (scan order now docs-writer first) |
+| Goldens | re-baselined: `ask_user` gained `gate`/`run_dir`/`digest`/`present_first`, `done` gained `details`, log list gained `plan.md` + `docs-updates.md`, 2 new docs scenarios recorded |
+
+Deviations from the phase document, each recorded with its reason in
+`docs/changelog/20261030-forge-driver-v2-p2-correctness.md`:
+
+- **`docs/workflow-template.md` not created** — the file does not exist on this branch; P5 restores
+  it. The artifact list lives in `SUMMARY_LOG_FILES` and the `done` summary meanwhile.
+- **No `{pending_docs}` placeholder** — the Apply path appends a `## Pending documents` block the
+  same way findings are appended, so no template carries a brace some path leaves unfilled.
+- **Skipped docs get their own summary section** rather than being listed under `pending`: the user
+  decided, so it is not a debt. `living_docs.pending` shows none, `living_docs.skipped` lists them.
+- **Superseded legacy tests migrated, not deleted** — they now assert P2 behavior in place, including
+  the cap-gate resume test that previously documented the gap as "not a bug".
+- **Findings order** — `## Validator findings` is appended after the template body, because in
+  `planner-revise` the user's correction is a template variable; the AC requires both, not an order.
+
+Run record: `docs/workflow/run-20261030-203952/work-log.md` ·
+Changelog: `docs/changelog/20261030-forge-driver-v2-p2-correctness.md`
+
+**Phase gate:** all 15 green → merge. ✅ met 2026-10-30.
 
 ## P3 — legibility + bounded (vehicle: `/forge` run)
 

@@ -32,10 +32,15 @@ model: sonnet
      `subagent_type={agent}` and `prompt={task_prompt}` **verbatim** (no edits, no additions).
      When the subagent returns (it has written its own handoff), run
      `node {driver-script} next --run {run_dir}` and read the JSON.
-   - `ask_user` → present `{header}` / `{question}` / `{options}` using the first available
-     tool: `AskUserQuestion` (Claude) → `ask_questions` (Copilot) → plain-text fallback. If the
-     chosen option triggers `{follow_up}`, ask it and capture the typed text. Send the answer
-     back on **stdin**, then read the JSON:
+   - `ask_user` → **first** read the one file `{present_first.path}` names and print it in
+     full under `{present_first.heading}`, then the `{digest}` lines, then present
+     `{header}` / `{question}` / `{options}` using the first available tool: `AskUserQuestion`
+     (Claude) → `ask_questions` (Copilot) → plain-text fallback. That file is the thing being
+     decided on: read no other file to prepare the question, and do not summarize the one you
+     did read. When `certainty_override` is present, say so in one line — the driver found the
+     artifact contradicting its own confidence, and `{digest}` lists what.
+     If the chosen option triggers `{follow_up}`, ask it and capture the typed text. Send the
+     answer back on **stdin**, then read the JSON:
 
      ```
      printf '%s' "<the user's answer>" | node {driver-script} next --run {run_dir}
@@ -45,7 +50,8 @@ model: sonnet
      backticks, `$(…)`, `%` and newlines need no escaping. Do not put the answer in a shell
      variable or interpolate it into the command line. `--user-response "<answer>"` still works
      for a host that cannot pipe; it is the fallback, and short answers only.
-   - `done` → print `{summary}`; stop.
+   - `done` → print `{summary}`; stop. `{details}` is the same information in machine form for
+     a report or a later command; you do not need to render it.
    - `wait` → the driver is waiting for someone else: `{waiting_for}` says who. Show it to the
      user, do not call `next` again on your own, and continue when the answer or the missing
      file actually arrives.
@@ -62,6 +68,10 @@ model: sonnet
   by answering again, not by editing anything.
 - `error` — reserved for damage the driver cannot recover from, such as a corrupt state file.
   It names the file and the run directory. Report both; do not retry in a loop.
+- `run_dir` — every action names the run it belongs to, gates included. Use the value from the
+  action you are handling, not the one you remember from `start`.
+- `present_first` / `digest` — see the `ask_user` branch above. A digest is one line per
+  finding, never file contents; the file itself arrives through `present_first`.
 
 A misordered call is normal and costs nothing: `next` called too early re-emits the pending
 action, and calling it twice in a row returns `wait`. Nothing you can say or type ends the

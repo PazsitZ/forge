@@ -56,12 +56,30 @@ test('stage tables agree with each other', () => {
   }
   // Resume scans most-recent-first so an interrupted run picks up where it
   // stopped; planner is last as the fallback when nothing later exists.
+  //
+  // Docs-writer leads even though it is the last stage, because a docs handoff
+  // does not by itself mean the run finished: pending living docs reopen the
+  // sync gate (R-P2-7). Scanning it after test-writer would route a resume past a
+  // decision the human still owes.
   assert.deepEqual(C.RESUME_SCAN_ORDER, [
+    C.STAGES.DOCS_WRITER,
     C.STAGES.TEST_WRITER,
     C.STAGES.QA_REVIEWER,
     C.STAGES.CODER,
     C.STAGES.PLANNER,
   ]);
+  assert.equal(new Set(C.RESUME_SCAN_ORDER).size, C.RESUME_SCAN_ORDER.length, 'resume scan order lists a stage twice');
+});
+
+test('every stage that can fail its contract has a gate to fail into', () => {
+  for (const [stage, gate] of Object.entries(C.GATE_FOR_STAGE)) {
+    assert.ok(C.STAGE_ORDER.includes(stage), `GATE_FOR_STAGE has unknown stage "${stage}"`);
+    assert.ok(C.GATES[gate], `stage "${stage}" routes to unknown gate "${gate}"`);
+  }
+  // The stages with an artifact to check are the stages the driver can complain about.
+  for (const stage of [C.STAGES.PLANNER, C.STAGES.CODER, C.STAGES.QA_REVIEWER, C.STAGES.TEST_WRITER, C.STAGES.DOCS_WRITER]) {
+    assert.ok(C.GATE_FOR_STAGE[stage], `stage "${stage}" has no gate for a failed contract`);
+  }
 });
 
 test('escalation counters exist for every stage the caps read', () => {

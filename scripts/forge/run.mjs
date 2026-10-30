@@ -27,9 +27,20 @@ import {
 import { WORKFLOW_DIR } from './paths.mjs';
 import { loadState, saveState, seedState, statePath } from './state.mjs';
 import { fingerprint, parseHandoff, validateHandoff } from './handoff.mjs';
-import { resumeGateQuestion } from './gates.mjs';
 import { answer } from './interpret.mjs';
-import { GATE_HANDLERS, acceptHandoff, askUser, composeSummary, invokeAgent, reEmitPending, rejectHandoff, reRenderPendingInvoke, routeAfterStage } from './machine.mjs';
+import {
+  GATE_HANDLERS,
+  acceptHandoff,
+  askUser,
+  doneAction,
+  invokeAgent,
+  recordFindings,
+  reEmitPending,
+  rejectHandoff,
+  reRenderPendingInvoke,
+  resumeGate,
+  routeAfterStage,
+} from './machine.mjs';
 import { errorAction, nowIso, nowTs, stripTrailingSlash } from './util.mjs';
 
 // R-P1-9: mode comes from the filesystem, not from the shape of the string.
@@ -134,12 +145,16 @@ export function doResume(argsRaw) {
       }
       action = reRenderPendingInvoke(state);
     } else if (state.awaiting === AWAITING.USER_RESPONSE) {
-      const question = resumeGateQuestion(runDir, state.gate);
-      action = askUser(state, state.gate, question);
+      // R-P2-12: the same builder the live path used, and the stored view while
+      // the artifact behind it is unchanged — a resumed gate is the question the
+      // human was already shown, not a paraphrase of it.
+      action = resumeGate(state, state.gate);
     } else if (state.awaiting === null) {
       // F5: a completed run used to answer "unexpected awaiting value: null".
-      // It is complete; say so.
-      return { action: ACTIONS.DONE, summary: composeSummary(state), run_dir: runDir, ts: state.ts || ts };
+      // R-P2-6 makes that a real state: `completed`, answered with the summary
+      // and no further agent work.
+      saveState(runDir, state);
+      return doneAction(state);
     } else {
       return errorAction(`state at ${runDir} has unexpected awaiting value: ${state.awaiting}`);
     }
@@ -159,20 +174,17 @@ export function doResume(argsRaw) {
     }
   }
   if (!foundStage) {
-    // A docs-writer handoff means the run finished. It is deliberately absent
-    // from RESUME_SCAN_ORDER — there is no stage to route on to — so it needs
-    // its own check rather than a place in the list.
-    if (fs.existsSync(path.join(runDir, HANDOFF_FILE[STAGES.DOCS_WRITER]))) {
-      const done = seedState(ts, runDir, MODE.RESUME, argsRaw, STAGES.DOCS_WRITER, HANDOFF_FILE[STAGES.DOCS_WRITER]);
-      return { action: ACTIONS.DONE, summary: composeSummary(done), run_dir: runDir, ts };
-    }
     return { action: ACTIONS.ABORT, reason: `no completed steps found in ${runDir}` };
   }
 
+  // A docs-writer handoff is first in RESUME_SCAN_ORDER (R-P2-7): it may mean the
+  // run is over, or it may mean living docs are still owed — routing on the
+  // handoff tells the two apart, "the file exists" cannot.
   state = seedState(ts, runDir, MODE.RESUME, argsRaw, foundStage, HANDOFF_FILE[foundStage]);
 
   const parsed = parseHandoff(path.join(runDir, HANDOFF_FILE[foundStage]));
   if (!parsed.ok) return errorAction(`could not read/parse handoff at ${path.join(runDir, HANDOFF_FILE[foundStage])}: ${parsed.error}`);
+  recordFindings(state, foundStage);
   const action = routeAfterStage(state, foundStage, parsed.payload);
   state.history.push({ stage: foundStage, result: parsed.payload.status || STATUS.DONE, at: nowIso() });
   saveState(runDir, state);
@@ -212,9 +224,14 @@ export function doNext(runDirRaw, hasAnswer, answerText) {
       saveState(runDir, state);
       return read.action;
     }
-    acceptHandoff(state, state.current_stage);
-    action = routeAfterStage(state, state.current_stage, read.payload);
-    historyEntry = { stage: state.current_stage, result: read.payload.status || STATUS.DONE, at: nowIso() };
+    const stage = state.current_stage;
+    acceptHandoff(state, stage);
+    // R-P2-1: the artifact contract runs on what the stage left behind before
+    // routing decides anything, so the findings are in state for whichever
+    // consumer needs them — gate digest, fix prompt, or failure reason.
+    recordFindings(state, stage);
+    action = routeAfterStage(state, stage, read.payload);
+    historyEntry = { stage, result: read.payload.status || STATUS.DONE, at: nowIso() };
   } else if (state.awaiting === AWAITING.USER_RESPONSE) {
     const gate = GATES[state.gate];
     if (!gate) return errorAction(`unknown gate "${state.gate}" in state`);
@@ -234,7 +251,7 @@ export function doNext(runDirRaw, hasAnswer, answerText) {
     if (picked.interpretation) action.interpretation = picked.interpretation;
     historyEntry = { stage: state.current_stage, result: `user:${picked.matched}`, at: nowIso() };
   } else if (state.awaiting === null) {
-    action = { action: ACTIONS.DONE, summary: composeSummary(state), run_dir: runDir };
+    action = doneAction(state);
   } else {
     return errorAction(`state at ${runDir} has unexpected awaiting value: ${state.awaiting}`);
   }

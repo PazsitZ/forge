@@ -1,0 +1,249 @@
+// Fake host for the forge driver — drives the REAL CLI, never imports it.
+//
+// The driver runs main() at load time and exports nothing, so every test goes
+// through spawnSync. This module is the single place that knows how to:
+//   - start a run and find the directory the driver created
+//   - write a handoff file in either legal shape (bare JSON or fenced block)
+//   - answer a gate
+//   - misbehave, for the fault-injection map in the v2 test plan
+//
+// Later phases add scenarios on top of `runScenario`; nothing here encodes a
+// pipeline rule — rules belong to scripts/forge/contract.mjs.
+//
+// Run: node --test tests/scripts/
+
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(__dirname, '..', '..');
+const DRIVER = path.join(ROOT, 'scripts', 'forge-driver.mjs');
+
+/** The literal the driver uses until bootstrap substitutes it. */
+export const WORKFLOW_TOKEN = '{workflow-dir}';
+
+// ---- temp trees ----------------------------------------------------------
+
+const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-host-'));
+process.on('exit', () => {
+  try {
+    fs.rmSync(TMP_ROOT, { recursive: true, force: true });
+  } catch {
+    /* best effort */
+  }
+});
+
+/** A fresh working directory for one scenario. Prefix keeps `/run-` detectable. */
+export function hostCwd() {
+  return fs.mkdtempSync(path.join(TMP_ROOT, 'host-'));
+}
+
+// ---- the only door to the driver -----------------------------------------
+
+/**
+ * Invoke the driver CLI.
+ * @returns {{status: number|null, stdout: string, json: object|null}}
+ */
+export function drive(verb, opts = {}) {
+  const argv = [verb];
+  if (opts.args !== undefined) argv.push('--args', opts.args);
+  if (opts.run !== undefined) argv.push('--run', opts.run);
+  if (opts.response !== undefined) argv.push('--user-response', opts.response);
+  const res = spawnSync(process.execPath, [DRIVER, ...argv], {
+    cwd: opts.cwd,
+    encoding: 'utf8',
+  });
+  let json = null;
+  try {
+    json = JSON.parse((res.stdout || '').trim());
+  } catch {
+    /* caller asserts on raw stdout */
+  }
+  return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '', json };
+}
+
+// ---- handoff fixtures ----------------------------------------------------
+
+/**
+ * Write `<runDir>/<stage>.md`.
+ *
+ * `format: 'fenced'` is what the driver actually parses (readHandoffJson
+ * matches a ```json block). `'bare'` writes the object with no fence — which
+ * the driver rejects. Both shapes are legal to write because P1 makes bare the
+ * accepted form; until then only 'fenced' moves the pipeline forward.
+ */
+export function writeHandoff(runDir, stage, payload, { format = 'fenced' } = {}) {
+  const p = path.join(runDir, `${stage}.md`);
+  const body = JSON.stringify(payload, null, 2);
+  const text =
+    format === 'fenced'
+      ? `# ${stage} handoff\n\n\`\`\`json\n${body}\n\`\`\`\n\n## did\n\n- performed the stage\n\n## why-handover\n\nfixture payload\n`
+      : `# ${stage} handoff\n\n${body}\n`;
+  fs.writeFileSync(p, text, 'utf8');
+  return p;
+}
+
+/** Write a narrative section only — exercises extractSection/deriveConcern. */
+export function appendSection(runDir, stage, heading, text) {
+  const p = path.join(runDir, `${stage}.md`);
+  fs.appendFileSync(p, `\n## ${heading}\n\n${text}\n`, 'utf8');
+  return p;
+}
+
+/** Touch a file the stage was supposed to produce, without a handoff. */
+export function writeArtifact(runDir, name, text = 'fixture\n') {
+  const p = path.join(runDir, name);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, text, 'utf8');
+  return p;
+}
+
+export function readState(runDir) {
+  return JSON.parse(fs.readFileSync(path.join(runDir, '.forge-state.json'), 'utf8'));
+}
+
+// ---- run discovery -------------------------------------------------------
+
+/**
+ * Start a run and return its directory. The driver creates
+ * `<cwd>/{workflow-dir}/run-<ts>` because bootstrap has not substituted the
+ * token; find it rather than recomputing the timestamp.
+ */
+export function startRun(cwd, args) {
+  const res = drive('start', { args, cwd });
+  const base = path.join(cwd, WORKFLOW_TOKEN);
+  const entries = fs.existsSync(base) ? fs.readdirSync(base) : [];
+  const runDir = entries.length ? path.join(base, entries.sort().at(-1)) : null;
+  return { res, runDir, ts: runDir ? runDir.match(/run-(\d{8}-\d{6})/)?.[1] : null };
+}
+
+// ---- normalization -------------------------------------------------------
+
+/**
+ * Make a transcript comparable across machines and clock readings.
+ * Only the two clock-derived values are rewritten; every other byte stands.
+ */
+export function normalize(value, ctx) {
+  let s = JSON.stringify(value);
+  if (ctx?.runDir) s = s.split(ctx.runDir).join('<RUN>');
+  if (ctx?.ts) s = s.split(ctx.ts).join('<TS>');
+  s = s.split(WORKFLOW_TOKEN).join('<WF>');
+  return s;
+}
+
+// ---- scenario driver -----------------------------------------------------
+
+/**
+ * Run a scripted conversation against the driver and return the transcript.
+ *
+ * @param {Array} script  steps, each one of:
+ *   { handoff: 'stage', payload, format }   write that stage's handoff
+ *   { answer: 'text' }                      answer the open gate
+ *   { artifact: 'name' }                    write a file, no handoff
+ *   { expect: 'action' }                    assert next action name (recorded)
+ * @returns {{steps: object[], transcript: string, runDir: string|null, error: string|null}}
+ */
+export function runScenario(script, { args = 'build a widget' } = {}) {
+  const cwd = hostCwd();
+  const started = startRun(cwd, args);
+  const steps = [{ call: 'start', args, status: started.res.status, action: started.res.json }];
+  const ctx = { runDir: started.runDir, ts: started.ts };
+
+  if (!started.runDir) {
+    return { steps, transcript: normalizeTranscript(steps, ctx), runDir: null, error: 'start created no run dir' };
+  }
+
+  let error = null;
+  for (const step of script) {
+    if (error) break;
+    if (step.handoff) {
+      if (fs.existsSync(path.join(started.runDir, `${step.handoff}.md`)) && step.overwrite === false) {
+        error = `handoff already present for ${step.handoff}`;
+        break;
+      }
+      writeHandoff(started.runDir, step.handoff, step.payload, { format: step.format });
+      const res = drive('next', { run: started.runDir, cwd });
+      steps.push({ call: 'next', after: step.handoff, status: res.status, action: res.json });
+      if (res.json?.action === 'error') error = res.json.error;
+    } else if (step.answer !== undefined) {
+      const res = drive('next', { run: started.runDir, response: step.answer, cwd });
+      steps.push({ call: 'next', answer: step.answer, status: res.status, action: res.json });
+      if (res.json?.action === 'error') error = res.json.error;
+    } else if (step.artifact) {
+      writeArtifact(started.runDir, step.artifact);
+      steps.push({ call: 'artifact', name: step.artifact });
+    }
+  }
+  return { steps, transcript: normalizeTranscript(steps, ctx), runDir: started.runDir, error };
+}
+
+export function normalizeTranscript(steps, ctx) {
+  return steps.map((s) => normalize(s, ctx)).join('\n');
+}
+
+// ---- named scenarios (AC-P0-2) -------------------------------------------
+
+const SURE = { status: 'done', certainty: 'sure' };
+
+export const SCENARIOS = {
+  ideal: [
+    { handoff: 'planner', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs'] } },
+    { handoff: 'qa-reviewer', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'test-writer', payload: { ...SURE, test_result: 'pass', test_files: ['tests/a.test.mjs'] } },
+    { handoff: 'docs-writer', payload: { ...SURE, changelog: 'docs/changes/20260101-widget.md' } },
+  ],
+  revise: [
+    { handoff: 'planner', payload: { ...SURE } },
+    { answer: 'Revise: split the parser out of the loader' },
+    { handoff: 'planner', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs'] } },
+    { handoff: 'qa-reviewer', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'test-writer', payload: { ...SURE, test_result: 'pass' } },
+    { handoff: 'docs-writer', payload: { ...SURE, changelog: 'docs/changes/20260101-widget.md' } },
+  ],
+  'coder-unsure': [
+    { handoff: 'planner', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'coder', payload: { status: 'done', certainty: 'unsure', files_touched: ['src/a.mjs'] } },
+    { answer: 'Proceed anyway' },
+    { handoff: 'qa-reviewer', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'test-writer', payload: { ...SURE, test_result: 'pass' } },
+    { handoff: 'docs-writer', payload: { ...SURE, changelog: 'docs/changes/20260101-widget.md' } },
+  ],
+  'review-fix': [
+    { handoff: 'planner', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs'] } },
+    { handoff: 'qa-reviewer', payload: { ...SURE } },
+    { answer: 'Fix: guard the empty-config case' },
+    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs', 'src/b.mjs'] } },
+    { handoff: 'qa-reviewer', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'test-writer', payload: { ...SURE, test_result: 'pass' } },
+    { handoff: 'docs-writer', payload: { ...SURE, changelog: 'docs/changes/20260101-widget.md' } },
+  ],
+  'test-bounce': [
+    { handoff: 'planner', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs'] } },
+    { handoff: 'qa-reviewer', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'test-writer', payload: { status: 'done', certainty: 'sure', test_result: 'fail' } },
+    { handoff: 'coder', payload: { ...SURE, files_touched: ['src/a.mjs'] } },
+    { handoff: 'qa-reviewer', payload: { ...SURE } },
+    { answer: 'Approve' },
+    { handoff: 'test-writer', payload: { ...SURE, test_result: 'pass' } },
+    { handoff: 'docs-writer', payload: { ...SURE, changelog: 'docs/changes/20260101-widget.md' } },
+  ],
+};
+
+export const GOLDEN_NAMES = Object.keys(SCENARIOS);

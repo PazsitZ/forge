@@ -3,8 +3,32 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import {
+  ACTIONS,
+  AFTER_PLANNER,
+  AWAITING,
+  CERTAINTY,
+  ESCALATION_STAGES,
+  GATE_HANDOFF_STAGE,
+  GATE_ID,
+  GATES,
+  HANDOFF_FILE,
+  MODE,
+  NARRATIVE_FIELDS,
+  SECTIONS,
+  OPTION,
+  RESUME_SCAN_ORDER,
+  RUN_FILES,
+  STAGES,
+  STATUS,
+  SUMMARY_LOG_FILES,
+  SUMMARY_STAGES_LINE,
+  TEMPLATES,
+  TEST_RESULT,
+} from './forge/contract.mjs';
+
 const WORKFLOW_DIR = '{workflow-dir}';
-const STATE_FILENAME = '.forge-state.json';
+const STATE_FILENAME = RUN_FILES.STATE;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROMPTS_DIR = path.join(__dirname, 'prompts');
 
@@ -25,7 +49,7 @@ function stripTrailingSlash(p) {
 }
 
 function errorAction(message) {
-  return { action: 'error', error: message };
+  return { action: ACTIONS.ERROR, error: message };
 }
 
 function loadTemplate(name) {
@@ -89,9 +113,9 @@ function extractField(text, field) {
 }
 
 function deriveConcern(narrativeText) {
-  const why = extractSection(narrativeText, 'why-handover');
+  const why = extractSection(narrativeText, SECTIONS.WHY_HANDOVER);
   if (why) return why;
-  const issues = extractField(narrativeText, 'open-issues');
+  const issues = extractField(narrativeText, NARRATIVE_FIELDS.OPEN_ISSUES);
   if (issues && issues.toLowerCase() !== 'none') return issues;
   return 'no further detail provided';
 }
@@ -105,13 +129,6 @@ function deriveConcernFromHandoff(runDir, stage) {
   }
 }
 
-const GATE_HANDOFF_STAGE = {
-  plan_approval: 'planner',
-  coder_unsure: 'coder',
-  review_approval: 'qa-reviewer',
-  testwriter_unsure: 'test-writer',
-};
-
 function resumeGateQuestion(runDir, gateName) {
   const stage = GATE_HANDOFF_STAGE[gateName];
   if (!stage) return undefined;
@@ -123,23 +140,23 @@ function resumeGateQuestion(runDir, gateName) {
   }
   const concern = deriveConcernFromHandoff(runDir, stage);
   switch (gateName) {
-    case 'plan_approval': {
-      let question = 'Plan ready for review — how would you like to proceed?';
-      if (handoff.certainty !== 'sure') {
+    case GATE_ID.plan_approval: {
+      let question = GATES[GATE_ID.plan_approval].genericQuestion;
+      if (handoff.certainty !== CERTAINTY.SURE) {
         question += ` Note: planner flagged certainty=${handoff.certainty} — ${concern}`;
       }
       return question;
     }
-    case 'coder_unsure':
+    case GATE_ID.coder_unsure:
       return `The coder finished with certainty=${handoff.certainty}. ${concern} How would you like to proceed?`;
-    case 'review_approval': {
-      let question = 'Review findings ready — how would you like to proceed?';
-      if (handoff.certainty !== 'sure') {
+    case GATE_ID.review_approval: {
+      let question = GATES[GATE_ID.review_approval].genericQuestion;
+      if (handoff.certainty !== CERTAINTY.SURE) {
         question += ` Note: qa-reviewer flagged a high-risk concern (certainty=${handoff.certainty}) — ${concern}`;
       }
       return question;
     }
-    case 'testwriter_unsure':
+    case GATE_ID.testwriter_unsure:
       return `The test-writer finished with certainty=${handoff.certainty}. ${concern} How would you like to proceed?`;
     default:
       return undefined;
@@ -151,21 +168,22 @@ function invokeAgent(state, agent, templateName, vars) {
   const renderVars = { run_dir: state.run_dir, ts: state.ts, args: state.args, ...vars };
   const rendered = renderTemplate(template, renderVars);
   state.current_stage = agent;
-  state.awaiting = 'agent_handoff';
-  state.expected_handoff = `${agent}.md`;
+  state.awaiting = AWAITING.AGENT_HANDOFF;
+  state.expected_handoff = HANDOFF_FILE[agent];
   state.gate = null;
   state.pending_template = templateName;
   state.pending_vars = vars;
-  return { action: 'invoke_agent', agent, task_prompt: rendered, run_dir: state.run_dir };
+  return { action: ACTIONS.INVOKE_AGENT, agent, task_prompt: rendered, run_dir: state.run_dir };
 }
 
 function askUser(state, gateName, question) {
   const gate = GATES[gateName];
   if (!gate) throw new DriverError(`unknown gate "${gateName}"`);
-  state.awaiting = 'user_response';
+  if (!GATE_HANDLERS[gateName]) throw new DriverError(`gate "${gateName}" has no handler`);
+  state.awaiting = AWAITING.USER_RESPONSE;
   state.gate = gateName;
   state.expected_handoff = null;
-  const action = { action: 'ask_user', header: gate.header, question: question || gate.genericQuestion, options: gate.options };
+  const action = { action: ACTIONS.ASK_USER, header: gate.header, question: question || gate.genericQuestion, options: gate.options };
   if (gate.followUp) action.follow_up = gate.followUp;
   return action;
 }
@@ -184,194 +202,148 @@ function matchOption(response, options) {
   return { matched: null, followUp: '' };
 }
 
-const GATES = {
-  plan_approval: {
-    header: 'Plan review',
-    options: ['Approve', 'Revise', 'Abort'],
-    followUp: 'What corrections should the planner make?',
-    genericQuestion: 'Plan ready for review — how would you like to proceed?',
-    handle(state, option, followUp) {
-      if (option === 'Approve') return invokeAgent(state, 'coder', 'coder-implement.md', {});
-      if (option === 'Revise') {
-        state.escalations.planner += 1;
-        if (state.escalations.planner < 3) {
-          state.after_planner = 'gate';
-          return invokeAgent(state, 'planner', 'planner-revise.md', { correction: followUp || '' });
-        }
-        return askUser(state, 'plan_revise_cap');
+// Gate DATA (header, options, questions, artifact) lives in contract.mjs. What
+// stays here is the routing each option produces — behavior, not vocabulary.
+const GATE_HANDLERS = {
+  [GATE_ID.plan_approval](state, option, followUp) {
+    if (option === OPTION.APPROVE) return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_IMPLEMENT, {});
+    if (option === OPTION.REVISE) {
+      state.escalations[STAGES.PLANNER] += 1;
+      if (state.escalations[STAGES.PLANNER] < 3) {
+        state.after_planner = AFTER_PLANNER.GATE;
+        return invokeAgent(state, STAGES.PLANNER, TEMPLATES.PLANNER_REVISE, { correction: followUp || '' });
       }
-      return { action: 'abort', reason: 'pipeline aborted at plan approval.' };
-    },
+      return askUser(state, GATE_ID.plan_revise_cap);
+    }
+    return { action: ACTIONS.ABORT, reason: 'pipeline aborted at plan approval.' };
   },
-  plan_revise_cap: {
-    header: 'Plan revision limit reached',
-    options: ['Proceed anyway', 'Abort'],
-    genericQuestion: 'The plan revision limit (3) has been reached. How would you like to proceed?',
-    handle(state, option) {
-      if (option === 'Proceed anyway') return invokeAgent(state, 'coder', 'coder-implement.md', {});
-      return { action: 'abort', reason: 'pipeline aborted at plan approval (revision cap reached).' };
-    },
+  [GATE_ID.plan_revise_cap](state, option) {
+    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_IMPLEMENT, {});
+    return { action: ACTIONS.ABORT, reason: 'pipeline aborted at plan approval (revision cap reached).' };
   },
-  planner_escalation_cap: {
-    header: 'Escalation limit reached',
-    options: ['Proceed anyway', 'Abort'],
-    genericQuestion: 'The planner escalation limit (3) has been reached. How would you like to proceed?',
-    handle(state, option) {
-      if (option === 'Proceed anyway') return invokeAgent(state, 'qa-reviewer', 'qa-reviewer.md', {});
-      return { action: 'abort', reason: 'pipeline aborted (planner escalation cap reached).' };
-    },
+  [GATE_ID.planner_escalation_cap](state, option) {
+    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.QA_REVIEWER, TEMPLATES.QA_REVIEWER, {});
+    return { action: ACTIONS.ABORT, reason: 'pipeline aborted (planner escalation cap reached).' };
   },
-  coder_unsure: {
-    header: 'Coder uncertain',
-    options: ['Go back to planner', 'Proceed anyway', 'Clarify'],
-    followUp: 'What clarification should the coder receive?',
-    genericQuestion: 'The coder finished without full certainty. How would you like to proceed?',
-    handle(state, option, followUp) {
-      if (option === 'Go back to planner') {
-        state.escalations.planner += 1;
-        if (state.escalations.planner < 3) {
-          state.after_planner = 'coder';
-          const reason = deriveConcernFromHandoff(state.run_dir, 'coder');
-          return invokeAgent(state, 'planner', 'planner-escalation.md', { escalate_reason: reason });
-        }
-        return askUser(state, 'planner_escalation_cap');
+  [GATE_ID.coder_unsure](state, option, followUp) {
+    if (option === OPTION.GO_BACK_TO_PLANNER) {
+      state.escalations[STAGES.PLANNER] += 1;
+      if (state.escalations[STAGES.PLANNER] < 3) {
+        state.after_planner = AFTER_PLANNER.CODER;
+        const reason = deriveConcernFromHandoff(state.run_dir, STAGES.CODER);
+        return invokeAgent(state, STAGES.PLANNER, TEMPLATES.PLANNER_ESCALATION, { escalate_reason: reason });
       }
-      if (option === 'Proceed anyway') return invokeAgent(state, 'qa-reviewer', 'qa-reviewer.md', {});
-      state.escalations.coder += 1;
-      if (state.escalations.coder < 3) {
-        return invokeAgent(state, 'coder', 'coder-clarify.md', { clarification: followUp || '' });
+      return askUser(state, GATE_ID.planner_escalation_cap);
+    }
+    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.QA_REVIEWER, TEMPLATES.QA_REVIEWER, {});
+    state.escalations[STAGES.CODER] += 1;
+    if (state.escalations[STAGES.CODER] < 3) {
+      return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_CLARIFY, { clarification: followUp || '' });
+    }
+    return askUser(state, GATE_ID.coder_clarify_cap);
+  },
+  [GATE_ID.coder_clarify_cap](state, option) {
+    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.QA_REVIEWER, TEMPLATES.QA_REVIEWER, {});
+    return { action: ACTIONS.ABORT, reason: 'pipeline aborted (coder clarify cap reached).' };
+  },
+  [GATE_ID.review_approval](state, option, followUp) {
+    if (option === OPTION.APPROVE) return invokeAgent(state, STAGES.TEST_WRITER, TEMPLATES.TEST_WRITER, {});
+    if (option === OPTION.FIX) {
+      state.escalations[STAGES.CODER] += 1;
+      if (state.escalations[STAGES.CODER] < 3) {
+        return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_USER, { instruction: followUp || '' });
       }
-      return askUser(state, 'coder_clarify_cap');
-    },
+      return askUser(state, GATE_ID.coder_fix_cap);
+    }
+    return { action: ACTIONS.ABORT, reason: 'pipeline aborted at review approval.' };
   },
-  coder_clarify_cap: {
-    header: 'Clarify limit reached',
-    options: ['Proceed anyway', 'Abort'],
-    genericQuestion: 'The coder clarify limit (3) has been reached. How would you like to proceed?',
-    handle(state, option) {
-      if (option === 'Proceed anyway') return invokeAgent(state, 'qa-reviewer', 'qa-reviewer.md', {});
-      return { action: 'abort', reason: 'pipeline aborted (coder clarify cap reached).' };
-    },
+  [GATE_ID.coder_fix_cap](state, option) {
+    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.TEST_WRITER, TEMPLATES.TEST_WRITER, {});
+    return { action: ACTIONS.ABORT, reason: 'pipeline aborted (coder fix cap reached).' };
   },
-  review_approval: {
-    header: 'Review approval',
-    options: ['Approve', 'Fix', 'Abort'],
-    followUp: 'What fix instruction should the coder apply?',
-    genericQuestion: 'Review findings ready — how would you like to proceed?',
-    handle(state, option, followUp) {
-      if (option === 'Approve') return invokeAgent(state, 'test-writer', 'test-writer.md', {});
-      if (option === 'Fix') {
-        state.escalations.coder += 1;
-        if (state.escalations.coder < 3) {
-          return invokeAgent(state, 'coder', 'coder-fix-user.md', { instruction: followUp || '' });
-        }
-        return askUser(state, 'coder_fix_cap');
+  [GATE_ID.testwriter_cap](state, option) {
+    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.DOCS_WRITER, TEMPLATES.DOCS_WRITER, {});
+    return { action: ACTIONS.ABORT, reason: 'pipeline aborted (test-writer fix cap reached).' };
+  },
+  [GATE_ID.testwriter_unsure](state, option) {
+    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.DOCS_WRITER, TEMPLATES.DOCS_WRITER, {});
+    if (option === OPTION.FIX_ISSUE) {
+      state.escalations[STAGES.CODER] += 1;
+      if (state.escalations[STAGES.CODER] < 3) {
+        const reason = deriveConcernFromHandoff(state.run_dir, STAGES.TEST_WRITER);
+        return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_TESTBUG, { escalate_reason: reason });
       }
-      return { action: 'abort', reason: 'pipeline aborted at review approval.' };
-    },
-  },
-  coder_fix_cap: {
-    header: 'Fix limit reached',
-    options: ['Proceed anyway', 'Abort'],
-    genericQuestion: 'The coder fix limit (3) has been reached. How would you like to proceed?',
-    handle(state, option) {
-      if (option === 'Proceed anyway') return invokeAgent(state, 'test-writer', 'test-writer.md', {});
-      return { action: 'abort', reason: 'pipeline aborted (coder fix cap reached).' };
-    },
-  },
-  testwriter_cap: {
-    header: 'Fix limit reached',
-    options: ['Proceed anyway', 'Abort'],
-    genericQuestion: 'The test-writer fix limit (3) has been reached. How would you like to proceed?',
-    handle(state, option) {
-      if (option === 'Proceed anyway') return invokeAgent(state, 'docs-writer', 'docs-writer.md', {});
-      return { action: 'abort', reason: 'pipeline aborted (test-writer fix cap reached).' };
-    },
-  },
-  testwriter_unsure: {
-    header: 'Test-writer uncertain',
-    options: ['Proceed anyway', 'Fix issue', 'Abort'],
-    genericQuestion: 'The test-writer finished without full certainty. How would you like to proceed?',
-    handle(state, option) {
-      if (option === 'Proceed anyway') return invokeAgent(state, 'docs-writer', 'docs-writer.md', {});
-      if (option === 'Fix issue') {
-        state.escalations.coder += 1;
-        if (state.escalations.coder < 3) {
-          const reason = deriveConcernFromHandoff(state.run_dir, 'test-writer');
-          return invokeAgent(state, 'coder', 'coder-fix-testbug.md', { escalate_reason: reason });
-        }
-        return askUser(state, 'testwriter_cap');
-      }
-      return { action: 'abort', reason: 'pipeline aborted at test review.' };
-    },
+      return askUser(state, GATE_ID.testwriter_cap);
+    }
+    return { action: ACTIONS.ABORT, reason: 'pipeline aborted at test review.' };
   },
 };
 
 function processAfterPlanner(state, handoff) {
-  if (state.after_planner === 'coder') {
-    state.after_planner = 'gate';
-    return invokeAgent(state, 'coder', 'coder-implement.md', {});
+  if (state.after_planner === AFTER_PLANNER.CODER) {
+    state.after_planner = AFTER_PLANNER.GATE;
+    return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_IMPLEMENT, {});
   }
-  let question = 'Plan ready for review — how would you like to proceed?';
-  if (handoff.certainty !== 'sure') {
-    question += ` Note: planner flagged certainty=${handoff.certainty} — ${deriveConcernFromHandoff(state.run_dir, 'planner')}`;
+  let question = GATES[GATE_ID.plan_approval].genericQuestion;
+  if (handoff.certainty !== CERTAINTY.SURE) {
+    question += ` Note: planner flagged certainty=${handoff.certainty} — ${deriveConcernFromHandoff(state.run_dir, STAGES.PLANNER)}`;
   }
-  return askUser(state, 'plan_approval', question);
+  return askUser(state, GATE_ID.plan_approval, question);
 }
 
 function processAfterCoder(state, handoff) {
-  if (handoff.status === 'escalate' && handoff.escalate_to === 'planner') {
-    state.escalations.planner += 1;
-    if (state.escalations.planner < 3) {
-      state.after_planner = 'coder';
-      return invokeAgent(state, 'planner', 'planner-escalation.md', { escalate_reason: handoff.escalate_reason || '' });
+  if (handoff.status === STATUS.ESCALATE && handoff.escalate_to === STAGES.PLANNER) {
+    state.escalations[STAGES.PLANNER] += 1;
+    if (state.escalations[STAGES.PLANNER] < 3) {
+      state.after_planner = AFTER_PLANNER.CODER;
+      return invokeAgent(state, STAGES.PLANNER, TEMPLATES.PLANNER_ESCALATION, { escalate_reason: handoff.escalate_reason || '' });
     }
     return askUser(
       state,
-      'planner_escalation_cap',
-      `The coder has escalated to the planner ${state.escalations.planner} times over: ${handoff.escalate_reason || 'unspecified'}. How would you like to proceed?`
+      GATE_ID.planner_escalation_cap,
+      `The coder has escalated to the planner ${state.escalations[STAGES.PLANNER]} times over: ${handoff.escalate_reason || 'unspecified'}. How would you like to proceed?`
     );
   }
-  if (handoff.certainty !== 'sure') {
-    const concern = deriveConcernFromHandoff(state.run_dir, 'coder');
-    return askUser(state, 'coder_unsure', `The coder finished with certainty=${handoff.certainty}. ${concern} How would you like to proceed?`);
+  if (handoff.certainty !== CERTAINTY.SURE) {
+    const concern = deriveConcernFromHandoff(state.run_dir, STAGES.CODER);
+    return askUser(state, GATE_ID.coder_unsure, `The coder finished with certainty=${handoff.certainty}. ${concern} How would you like to proceed?`);
   }
-  return invokeAgent(state, 'qa-reviewer', 'qa-reviewer.md', {});
+  return invokeAgent(state, STAGES.QA_REVIEWER, TEMPLATES.QA_REVIEWER, {});
 }
 
 function processAfterQaReviewer(state, handoff) {
-  if (handoff.status === 'escalate' && handoff.escalate_to === 'coder') {
-    state.escalations.coder += 1;
-    if (state.escalations.coder < 3) {
-      return invokeAgent(state, 'coder', 'coder-fix-review.md', {});
+  if (handoff.status === STATUS.ESCALATE && handoff.escalate_to === STAGES.CODER) {
+    state.escalations[STAGES.CODER] += 1;
+    if (state.escalations[STAGES.CODER] < 3) {
+      return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_REVIEW, {});
     }
     return askUser(
       state,
-      'coder_fix_cap',
-      `The qa-reviewer has sent this back to the coder ${state.escalations.coder} times over: ${handoff.escalate_reason || 'unspecified'}. How would you like to proceed?`
+      GATE_ID.coder_fix_cap,
+      `The qa-reviewer has sent this back to the coder ${state.escalations[STAGES.CODER]} times over: ${handoff.escalate_reason || 'unspecified'}. How would you like to proceed?`
     );
   }
-  let question = 'Review findings ready — how would you like to proceed?';
-  if (handoff.certainty !== 'sure') {
-    question += ` Note: qa-reviewer flagged a high-risk concern (certainty=${handoff.certainty}) — ${deriveConcernFromHandoff(state.run_dir, 'qa-reviewer')}`;
+  let question = GATES[GATE_ID.review_approval].genericQuestion;
+  if (handoff.certainty !== CERTAINTY.SURE) {
+    question += ` Note: qa-reviewer flagged a high-risk concern (certainty=${handoff.certainty}) — ${deriveConcernFromHandoff(state.run_dir, STAGES.QA_REVIEWER)}`;
   }
-  return askUser(state, 'review_approval', question);
+  return askUser(state, GATE_ID.review_approval, question);
 }
 
 function processAfterTestWriter(state, handoff) {
-  if (handoff.status === 'escalate' || handoff.test_result === 'fail') {
-    state.escalations.coder += 1;
-    if (state.escalations.coder < 3) {
-      const reason = handoff.escalate_reason || deriveConcernFromHandoff(state.run_dir, 'test-writer');
-      return invokeAgent(state, 'coder', 'coder-fix-testbug.md', { escalate_reason: reason });
+  if (handoff.status === STATUS.ESCALATE || handoff.test_result === TEST_RESULT.FAIL) {
+    state.escalations[STAGES.CODER] += 1;
+    if (state.escalations[STAGES.CODER] < 3) {
+      const reason = handoff.escalate_reason || deriveConcernFromHandoff(state.run_dir, STAGES.TEST_WRITER);
+      return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_TESTBUG, { escalate_reason: reason });
     }
-    return askUser(state, 'testwriter_cap', `The test-writer has sent this back to the coder ${state.escalations.coder} times. How would you like to proceed?`);
+    return askUser(state, GATE_ID.testwriter_cap, `The test-writer has sent this back to the coder ${state.escalations[STAGES.CODER]} times. How would you like to proceed?`);
   }
-  if (handoff.certainty !== 'sure') {
-    const concern = deriveConcernFromHandoff(state.run_dir, 'test-writer');
-    return askUser(state, 'testwriter_unsure', `The test-writer finished with certainty=${handoff.certainty}. ${concern} How would you like to proceed?`);
+  if (handoff.certainty !== CERTAINTY.SURE) {
+    const concern = deriveConcernFromHandoff(state.run_dir, STAGES.TEST_WRITER);
+    return askUser(state, GATE_ID.testwriter_unsure, `The test-writer finished with certainty=${handoff.certainty}. ${concern} How would you like to proceed?`);
   }
-  return invokeAgent(state, 'docs-writer', 'docs-writer.md', {});
+  return invokeAgent(state, STAGES.DOCS_WRITER, TEMPLATES.DOCS_WRITER, {});
 }
 
 function processAfterDocsWriter(state) {
@@ -384,15 +356,15 @@ function processAfterDocsWriter(state) {
 
 function routeAfterStage(state, stage, handoff) {
   switch (stage) {
-    case 'planner':
+    case STAGES.PLANNER:
       return processAfterPlanner(state, handoff);
-    case 'coder':
+    case STAGES.CODER:
       return processAfterCoder(state, handoff);
-    case 'qa-reviewer':
+    case STAGES.QA_REVIEWER:
       return processAfterQaReviewer(state, handoff);
-    case 'test-writer':
+    case STAGES.TEST_WRITER:
       return processAfterTestWriter(state, handoff);
-    case 'docs-writer':
+    case STAGES.DOCS_WRITER:
       return processAfterDocsWriter(state, handoff);
     default:
       throw new DriverError(`unknown stage "${stage}"`);
@@ -407,19 +379,19 @@ function composeSummary(state) {
   let changelog = '';
 
   try {
-    filesTouched = readHandoffJson(path.join(runDir, 'coder.md')).files_touched || [];
+    filesTouched = readHandoffJson(path.join(runDir, HANDOFF_FILE[STAGES.CODER])).files_touched || [];
   } catch {
     /* no coder handoff */
   }
   try {
-    const t = readHandoffJson(path.join(runDir, 'test-writer.md'));
+    const t = readHandoffJson(path.join(runDir, HANDOFF_FILE[STAGES.TEST_WRITER]));
     testFiles = t.test_files || [];
     testResult = t.test_result || 'unknown';
   } catch {
     /* no test-writer handoff */
   }
   try {
-    changelog = readHandoffJson(path.join(runDir, 'docs-writer.md')).changelog || '';
+    changelog = readHandoffJson(path.join(runDir, HANDOFF_FILE[STAGES.DOCS_WRITER])).changelog || '';
   } catch {
     /* no docs-writer handoff */
   }
@@ -427,7 +399,7 @@ function composeSummary(state) {
   const lines = [];
   lines.push('## pipeline complete', '');
   lines.push(`run: ${runDir}/`);
-  lines.push('stages: planner -> coder -> qa-reviewer -> test-writer -> docs', '');
+  lines.push(SUMMARY_STAGES_LINE, '');
   lines.push('files written:');
   for (const f of [...filesTouched, ...testFiles]) lines.push(`- ${f}`);
   lines.push('');
@@ -435,7 +407,7 @@ function composeSummary(state) {
   lines.push(`changelog: ${changelog}`);
   lines.push('');
   lines.push('logs:');
-  for (const f of ['planner.md', 'coder.md', 'qa-reviewer.md', 'review-findings.md', 'test-writer.md', 'docs-writer.md']) {
+  for (const f of SUMMARY_LOG_FILES) {
     if (fs.existsSync(path.join(runDir, f))) lines.push(`- ${path.join(runDir, f)}`);
   }
   return lines.join('\n');
@@ -445,7 +417,7 @@ function reRenderPendingInvoke(state) {
   const template = loadTemplate(state.pending_template);
   const renderVars = { run_dir: state.run_dir, ts: state.ts, args: state.args, ...(state.pending_vars || {}) };
   const rendered = renderTemplate(template, renderVars);
-  return { action: 'invoke_agent', agent: state.current_stage, task_prompt: rendered, run_dir: state.run_dir };
+  return { action: ACTIONS.INVOKE_AGENT, agent: state.current_stage, task_prompt: rendered, run_dir: state.run_dir };
 }
 
 function seedState(ts, runDir, mode, args, currentStage, expectedHandoff) {
@@ -456,11 +428,11 @@ function seedState(ts, runDir, mode, args, currentStage, expectedHandoff) {
     mode,
     args,
     current_stage: currentStage,
-    awaiting: 'agent_handoff',
+    awaiting: AWAITING.AGENT_HANDOFF,
     expected_handoff: expectedHandoff,
-    escalations: { planner: 0, coder: 0, 'qa-reviewer': 0, 'test-writer': 0 },
+    escalations: Object.fromEntries(ESCALATION_STAGES.map((s) => [s, 0])),
     gate: null,
-    after_planner: 'gate',
+    after_planner: AFTER_PLANNER.GATE,
     pending_template: null,
     pending_vars: {},
     history: [],
@@ -471,19 +443,19 @@ function doStart(argsRaw) {
   if (argsRaw === undefined) return errorAction('start requires --args "<value>"');
 
   let mode;
-  if (argsRaw.includes('/run-')) mode = 'resume';
-  else if (argsRaw.endsWith('.md') || argsRaw.startsWith('/')) mode = 'doc-first';
-  else mode = 'idea-first';
+  if (argsRaw.includes('/run-')) mode = MODE.RESUME;
+  else if (argsRaw.endsWith('.md') || argsRaw.startsWith('/')) mode = MODE.DOC_FIRST;
+  else mode = MODE.IDEA_FIRST;
 
-  if (mode === 'resume') return doResume(argsRaw);
+  if (mode === MODE.RESUME) return doResume(argsRaw);
 
   const ts = nowTs();
   const runDir = `${WORKFLOW_DIR}/run-${ts}`;
   fs.mkdirSync(runDir, { recursive: true });
 
-  const state = seedState(ts, runDir, mode, argsRaw, 'planner', 'planner.md');
-  const templateName = mode === 'idea-first' ? 'planner-idea-first.md' : 'planner-doc-first.md';
-  const action = invokeAgent(state, 'planner', templateName, {});
+  const state = seedState(ts, runDir, mode, argsRaw, STAGES.PLANNER, HANDOFF_FILE[STAGES.PLANNER]);
+  const templateName = mode === MODE.IDEA_FIRST ? TEMPLATES.PLANNER_IDEA_FIRST : TEMPLATES.PLANNER_DOC_FIRST;
+  const action = invokeAgent(state, STAGES.PLANNER, templateName, {});
   saveState(runDir, state);
 
   action.run_dir = runDir;
@@ -500,46 +472,45 @@ function doResume(argsRaw) {
   if (state) {
     state.run_dir = runDir;
     let action;
-    if (state.awaiting === 'agent_handoff') {
+    if (state.awaiting === AWAITING.AGENT_HANDOFF) {
       const handoffPath = path.join(runDir, state.expected_handoff);
       if (fs.existsSync(handoffPath)) {
         action = doNext(runDir, false, undefined);
       } else {
         action = reRenderPendingInvoke(state);
       }
-    } else if (state.awaiting === 'user_response') {
+    } else if (state.awaiting === AWAITING.USER_RESPONSE) {
       const question = resumeGateQuestion(runDir, state.gate);
       action = askUser(state, state.gate, question);
       saveState(runDir, state);
     } else {
       return errorAction(`state at ${runDir} has unexpected awaiting value: ${state.awaiting}`);
     }
-    if (action.action !== 'error') {
+    if (action.action !== ACTIONS.ERROR) {
       action.run_dir = runDir;
       action.ts = state.ts || ts;
     }
     return action;
   }
 
-  const scanOrder = ['test-writer', 'qa-reviewer', 'coder', 'planner'];
   let foundStage = null;
-  for (const stage of scanOrder) {
-    if (fs.existsSync(path.join(runDir, `${stage}.md`))) {
+  for (const stage of RESUME_SCAN_ORDER) {
+    if (fs.existsSync(path.join(runDir, HANDOFF_FILE[stage]))) {
       foundStage = stage;
       break;
     }
   }
   if (!foundStage) {
-    return { action: 'abort', reason: `no completed steps found in ${runDir}` };
+    return { action: ACTIONS.ABORT, reason: `no completed steps found in ${runDir}` };
   }
 
-  state = seedState(ts, runDir, 'resume', argsRaw, foundStage, `${foundStage}.md`);
+  state = seedState(ts, runDir, MODE.RESUME, argsRaw, foundStage, HANDOFF_FILE[foundStage]);
 
   let handoff;
   try {
-    handoff = readHandoffJson(path.join(runDir, `${foundStage}.md`));
+    handoff = readHandoffJson(path.join(runDir, HANDOFF_FILE[foundStage]));
   } catch (e) {
-    return errorAction(`could not read/parse handoff at ${path.join(runDir, `${foundStage}.md`)}: ${e.message}`);
+    return errorAction(`could not read/parse handoff at ${path.join(runDir, HANDOFF_FILE[foundStage])}: ${e.message}`);
   }
   const action = routeAfterStage(state, foundStage, handoff);
   state.history.push({ stage: foundStage, result: handoff.status || 'done', at: nowIso() });
@@ -559,7 +530,7 @@ function doNext(runDirRaw, hasUserResponse, userResponse) {
   let action;
   let historyEntry;
 
-  if (state.awaiting === 'agent_handoff') {
+  if (state.awaiting === AWAITING.AGENT_HANDOFF) {
     const handoffPath = path.join(runDir, state.expected_handoff);
     let handoff;
     try {
@@ -569,8 +540,8 @@ function doNext(runDirRaw, hasUserResponse, userResponse) {
     }
     const stage = state.current_stage;
     action = routeAfterStage(state, stage, handoff);
-    historyEntry = { stage, result: handoff.status || 'done', at: nowIso() };
-  } else if (state.awaiting === 'user_response') {
+    historyEntry = { stage, result: handoff.status || STATUS.DONE, at: nowIso() };
+  } else if (state.awaiting === AWAITING.USER_RESPONSE) {
     if (!hasUserResponse) return errorAction('--user-response is required while awaiting a user response');
     const gateName = state.gate;
     const gate = GATES[gateName];
@@ -579,7 +550,7 @@ function doNext(runDirRaw, hasUserResponse, userResponse) {
     if (!matched) {
       return errorAction(`unrecognized response "${userResponse}" for gate ${gateName}; expected one of: ${gate.options.join(', ')}`);
     }
-    action = gate.handle(state, matched, followUp);
+    action = GATE_HANDLERS[gateName](state, matched, followUp);
     historyEntry = { stage: state.current_stage, result: `user:${matched}`, at: nowIso() };
   } else {
     return errorAction(`state at ${runDir} has unexpected awaiting value: ${state.awaiting}`);
@@ -625,12 +596,12 @@ function main() {
     action = errorAction(`unknown verb "${verb}"; expected "start" or "next"`);
   }
   process.stdout.write(JSON.stringify(action) + '\n');
-  process.exit(action.action === 'error' ? 1 : 0);
+  process.exit(action.action === ACTIONS.ERROR ? 1 : 0);
 }
 
 try {
   main();
 } catch (e) {
-  process.stdout.write(JSON.stringify({ action: 'error', error: e.message || String(e) }) + '\n');
+  process.stdout.write(JSON.stringify({ action: ACTIONS.ERROR, error: e.message || String(e) }) + '\n');
   process.exit(1);
 }

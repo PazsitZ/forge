@@ -1,0 +1,17 @@
+{
+  "$comment": "Passed via `claude --settings` by nightly-forge.sh ONLY. --settings sits in the command-line precedence tier and MERGES over local/project/user settings, so this PreToolUse guard is active for unattended nightly runs and for nothing else. Interactive sessions never load it.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/tool_guard.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

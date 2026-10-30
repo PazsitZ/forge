@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { FORM, parseHandoff, validateHandoff } from '../../../scripts/forge/handoff.mjs';
+import { drive, hostCwd, startRun } from '../fake-host.mjs';
 
 function tmpHandoff(name, contents) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p1-'));
@@ -146,10 +147,43 @@ function p1_handoff_enums() {
   assert.ok(noLogResult.defects.some((d) => d.includes('log_path')));
 }
 
+function p1_state_atomic() {
+  const cwd = hostCwd();
+  const started = startRun(cwd, 'build a widget');
+  assert.ok(started.res.json, `start produced no JSON: ${started.res.stdout}`);
+  const runDir = started.runDir;
+  const stateFile = path.join(runDir, '.forge-state.json');
+
+  // A state file truncated mid-write is the failure mode atomic writes prevent;
+  // when it happens anyway (external damage), the report must be actionable.
+  fs.writeFileSync(stateFile, '{"ts": "2026-10-30", "current_st');
+  const r = drive('next', { run: runDir });
+  assert.equal(r.json.action, 'error', 'a corrupt state file must report an error action');
+  assert.match(r.json.error, /\.forge-state\.json/, 'the error must name the state file');
+  assert.ok(
+    r.json.error.includes(runDir),
+    `the error must name the run directory ${runDir}: ${r.json.error}`
+  );
+  assert.ok(!/\n/.test(r.json.error.trim()), `the error must be one line, not a stack trace: ${r.json.error}`);
+  assert.equal(r.stdout.trim().split('\n').length, 1, 'the driver must still print exactly one JSON line');
+
+  // Normal operation leaves no temp files behind.
+  const clean = startRun(hostCwd(), 'build a widget');
+  const cleanDir = clean.runDir;
+  drive('next', { run: cleanDir });
+  const temps = fs.readdirSync(cleanDir).filter((f) => f.endsWith('.tmp'));
+  assert.deepEqual(temps, [], 'saveState must not leave .tmp files behind');
+
+  // And the published file is valid JSON after every write.
+  const state = JSON.parse(fs.readFileSync(path.join(cleanDir, '.forge-state.json'), 'utf8'));
+  assert.equal(state.current_stage, 'planner');
+}
+
 const LAND = [
   ['AC-P1-1', 'p1_handoff_bare_form', p1_handoff_bare_form],
   ['AC-P1-2', 'p1_handoff_agent_mismatch', p1_handoff_agent_mismatch],
   ['AC-P1-3', 'p1_handoff_enums', p1_handoff_enums],
+  ['AC-P1-13', 'p1_state_atomic', p1_state_atomic],
 ];
 
 // ---- pending -----------------------------------------------------------------
@@ -165,7 +199,6 @@ const PENDING = [
   ['AC-P1-10', 'p1_stdin_verbatim'],
   ['AC-P1-11', 'p1_retry_cap'],
   ['AC-P1-12', 'p1_mode_detection_fs'],
-  ['AC-P1-13', 'p1_state_atomic'],
   ['AC-P1-14', 'p1_no_fatal_protocol'],
 ];
 

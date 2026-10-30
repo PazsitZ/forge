@@ -55,6 +55,10 @@ function main() {
 try {
   main();
 } catch (e) {
-  process.stdout.write(JSON.stringify({ action: ACTIONS.ERROR, error: e.message || String(e) }) + '\n');
+  // One JSON line, never a stack: the host reads this and decides. `run_dir` is
+  // carried when the thrower knew it, so a state failure names the run (R-P1-8).
+  const payload = { action: ACTIONS.ERROR, error: e.message || String(e) };
+  if (e && e.run_dir) payload.run_dir = e.run_dir;
+  process.stdout.write(JSON.stringify(payload) + '\n');
   process.exit(1);
 }

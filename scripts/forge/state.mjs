@@ -17,15 +17,54 @@ export function statePath(runDir) {
 export function loadState(runDir) {
   const p = statePath(runDir);
   if (!fs.existsSync(p)) return null;
+  let raw;
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf8'));
+    raw = fs.readFileSync(p, 'utf8');
   } catch (e) {
-    throw new DriverError(`could not parse state file ${p}: ${e.message}`);
+    throw stateUnreadable(runDir, p, e.message);
+  }
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    throw stateUnreadable(runDir, p, e.message);
   }
 }
 
+function stateUnreadable(runDir, p, reason) {
+  // Names both the file and the run directory so the host can act without
+  // guessing, and stays a one-line message: the entry point turns this into an
+  // `error` action, and a stack trace there is noise the user cannot use (R-P1-8).
+  const err = new DriverError(`state file ${p} is unreadable (${reason}); run directory ${runDir}`);
+  err.run_dir = runDir;
+  return err;
+}
+
+/**
+ * Write state atomically (R-P1-8).
+ *
+ * `writeFileSync` truncates first, so a process killed mid-write — or a host that
+ * reads the file at the wrong moment — leaves half a JSON document, which on the
+ * next call is a dead run. Writing to a sibling and renaming publishes either the
+ * old bytes or the new ones, never a mixture; rename is atomic within a
+ * filesystem, and the temp file is in the run directory so it always is.
+ */
 export function saveState(runDir, state) {
-  fs.writeFileSync(statePath(runDir), JSON.stringify(state, null, 2) + '\n', 'utf8');
+  const finalPath = statePath(runDir);
+  const tmpPath = `${finalPath}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmpPath, finalPath);
+  } catch (e) {
+    // Do not leave a partial temp file behind for the next attempt to trip on.
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      /* the unwritable case is the one worth reporting, not this one */
+    }
+    const err = new DriverError(`could not write state file ${finalPath}: ${e.message}; run directory ${runDir}`);
+    err.run_dir = runDir;
+    throw err;
+  }
 }
 
 export function seedState(ts, runDir, mode, args, currentStage, expectedHandoff) {

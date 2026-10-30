@@ -52,9 +52,13 @@ export function drive(verb, opts = {}) {
   if (opts.args !== undefined) argv.push('--args', opts.args);
   if (opts.run !== undefined) argv.push('--run', opts.run);
   if (opts.response !== undefined) argv.push('--user-response', opts.response);
+  for (const extra of opts.extraArgv || []) argv.push(extra);
   const res = spawnSync(process.execPath, [DRIVER, ...argv], {
     cwd: opts.cwd,
     encoding: 'utf8',
+    // Answers arrive on stdin exactly as a shell would hand them over: as bytes,
+    // not as an argv element that went through quote removal (R-P1-6).
+    input: opts.stdin,
   });
   let json = null;
   try {
@@ -67,21 +71,28 @@ export function drive(verb, opts = {}) {
 
 // ---- handoff fixtures ----------------------------------------------------
 
+const NARRATIVE = (stage) => `\n## did\n\n- performed the stage\n\n## why-handover\n\nfixture payload\n`;
+
 /**
- * Write `<runDir>/<stage>.md`.
+ * Write `<runDir>/<stage>.md` in one of the shapes a real agent produces.
  *
- * `format: 'fenced'` is what the driver actually parses (readHandoffJson
- * matches a ```json block). `'bare'` writes the object with no fence — which
- * the driver rejects. Both shapes are legal to write because P1 makes bare the
- * accepted form; until then only 'fenced' moves the pipeline forward.
+ * `bare` is SC-handoff-1 as `agents/planner.md` specifies it: the JSON object,
+ * a line containing only `---`, then narrative. `fenced` is the shape the agent
+ * docs *show* in their template block. `yaml` is the shape nothing reads — a
+ * front-matter block with no JSON at all, used to prove the driver reports a
+ * defect instead of dying.
  */
-export function writeHandoff(runDir, stage, payload, { format = 'fenced' } = {}) {
+export function writeHandoff(runDir, stage, payload, { format = 'bare' } = {}) {
   const p = path.join(runDir, `${stage}.md`);
   const body = JSON.stringify(payload, null, 2);
   const text =
-    format === 'fenced'
-      ? `# ${stage} handoff\n\n\`\`\`json\n${body}\n\`\`\`\n\n## did\n\n- performed the stage\n\n## why-handover\n\nfixture payload\n`
-      : `# ${stage} handoff\n\n${body}\n`;
+    format === 'bare'
+      ? `${body}\n---\n${NARRATIVE(stage)}`
+      : format === 'fenced'
+        ? `# ${stage} handoff\n\n\`\`\`json\n${body}\n\`\`\`\n\n## did\n\n- performed the stage\n\n## why-handover\n\nfixture payload\n`
+        : format === 'yaml'
+          ? `---\nagent: ${stage}\nstatus: done\ncertainty: sure\n---\n\n## did\n\n- performed the stage\n`
+          : (() => { throw new Error(`unknown handoff fixture format "${format}"`); })();
   fs.writeFileSync(p, text, 'utf8');
   return p;
 }

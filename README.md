@@ -321,6 +321,78 @@ written still runs.
 
 ---
 
+## Unattended runs
+
+The pipeline can run with nobody at the keyboard. The routing is identical either way; what changes
+is who answers the gate.
+
+```
+node scripts/forge-driver.mjs start --args "feature.md" --policy auto
+```
+
+`--policy auto` is set once, at `start`, and sticks with the run — resumed and continued, not just
+the first turn. The default is `--policy human`, which is the ordinary interactive pipeline.
+
+Auto answers gates from a fixed table and nothing else. A clean plan is approved; a review with
+findings goes back to the coder once, and if the reviewer still reports problems the run aborts for
+a human rather than looping. A coder that says it does not know, a malformed handoff at its cap, and
+a rework budget that has run out are all aborts: the answer would have to be invented, so the driver
+refuses instead, naming the gate and the artifact you need. Living-doc updates are skipped and left
+listed in the run directory for you to apply later.
+
+Interactive gates show what auto would have chosen, and why, on one line under the question. It is a
+courtesy, never a replacement — the gate waits for you, and your answer wins.
+
+`hooks/tool_guard.py` is the companion for unattended runs: a `PreToolUse` hook that blocks force
+pushes, `git reset --hard`, recursive deletes, writes outside the project and piping a URL into a
+shell, with a reason the model reads and can route around. Install it wherever
+`scripts/nightly/nightly-settings.json` says; without it, an overnight run will do whatever it is
+asked to.
+
+---
+
+## Configuration
+
+Paths live in `scripts/forge.json`, not in the driver:
+
+```json
+{
+  "docsDir": "docs",
+  "workflowDir": "docs/workflow",
+  "agentsDir": "agents",
+  "commandsDir": "commands",
+  "promptsDir": "scripts/prompts",
+  "skillsDir": "skills",
+  "maxRework": 3
+}
+```
+
+Resolution order is CLI, then environment (`FORGE_DOCS_DIR`, `FORGE_WORKFLOW_DIR`,
+`FORGE_AGENTS_DIR`, `FORGE_COMMANDS_DIR`, `FORGE_PROMPTS_DIR`, `FORGE_SKILLS_DIR`,
+`FORGE_MAX_REWORK`), then this file, then the defaults above. `agentsDir`, `commandsDir`,
+`promptsDir` and `skillsDir` resolve against the driver's checkout, because they belong to the
+install; `docsDir` and `workflowDir` resolve against the project you are running, because they
+belong to you — one install serves any number of projects. `maxRework` is the ceiling on any single
+rework budget (default 3); a run keeps the value it started with, so editing the file cannot move
+the goalposts under a loop that is already running.
+
+A value still holding a `{placeholder}` is a startup error naming the key, not a directory someone
+creates by accident.
+
+`doctor` checks the install before you find a problem in the middle of a run:
+
+```
+node scripts/forge-driver.mjs doctor
+```
+
+It reports — and never repairs — configuration, node version, the modules, the templates (including
+a `{placeholder}` no driver fills), the agent definitions, the skills, whether the run directory is
+writable, where artifacts land, and the nightly guard. Exit code is 0 when healthy and 1 when it is
+not, so a nightly can preflight with it; `start` refuses to create anything while the install is
+unwell. `bootstrap.md` ends with this command for exactly that reason.
+
+---
+
 ## Placeholders
 
 The agent, command, and driver files use five tokens that must be filled in for your project.
@@ -350,10 +422,15 @@ commands/
   forge.md          /forge slash command — thin executor of the driver's actions
 scripts/
   forge-driver.mjs  entry point: parses the verb, emits the action, sets the exit code
+  forge.json        paths and the rework ceiling; env and CLI flags override it
   forge/
     contract.mjs    every name, value and gate definition the other modules share
     machine.mjs     the stage machine: routing, gates, rework budgets
-    run.mjs         the verbs: start, next, status
+    run.mjs         the verbs: start, next, status, doctor
+    policy-human.mjs    asks the person — and nothing else
+    policy-auto.mjs     the unattended gate table, and the caps that stop it looping
+    config.mjs      where things live: CLI, environment, forge.json, defaults
+    doctor.mjs      install health, reported and never repaired
     ledger.mjs      rework budget per cause
     log.mjs         stdout, and the append-only events.jsonl
     validators.mjs  artifact contracts, checked before routing
@@ -364,6 +441,9 @@ scripts/
     render.mjs      fills in a prompt template
     paths.mjs util.mjs  small shared helpers
   prompts/          per-stage task-prompt templates the driver renders
+  nightly/          unattended runner, its settings, and the morning report
+hooks/
+  tool_guard.py     PreToolUse guard for unattended runs
 skills/  
   interview-me/
     SKILL.md        Skill used for interviewing

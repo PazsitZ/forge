@@ -34,6 +34,7 @@
 // it any more, and the ledger replaces it rather than running beside it.
 
 import { REWORK_CAP, REWORK_CAUSE_IDS, REWORK_CAUSES } from './contract.mjs';
+import { loadConfig } from './config.mjs';
 
 /** A fresh budget per cause. Every run starts with all of them full. */
 export function seedLedger() {
@@ -50,10 +51,16 @@ function requireCause(cause) {
   }
 }
 
-/** The cap for one cause (R-P3-1: 3 for all of them today). */
-export function reworkCap(cause) {
+/**
+ * The cap for one cause (R-P3-1: 3 for all of them today).
+ *
+ * The number can be configured (R-P4-7 `maxRework`), but a run that started under one
+ * setting must not have its ceiling moved halfway through: the value recorded in state at
+ * `start` wins over the value on disk now.
+ */
+export function reworkCap(cause, state = null) {
   requireCause(cause);
-  return REWORK_CAUSES[cause].cap ?? REWORK_CAP;
+  return REWORK_CAUSES[cause].cap ?? state?.max_rework ?? loadConfig().values.maxRework ?? REWORK_CAP;
 }
 
 /** How many rounds of this cause have been spent. */
@@ -71,14 +78,14 @@ export function reworkCount(state, cause) {
 export function bumpRework(state, cause) {
   requireCause(cause);
   if (!state.ledger) state.ledger = seedLedger();
-  const count = Math.min(reworkCount(state, cause) + 1, reworkCap(cause));
+  const count = Math.min(reworkCount(state, cause) + 1, reworkCap(cause, state));
   state.ledger[cause] = count;
   return count;
 }
 
 /** True when this cause has no round left, i.e. the cap gate owns the next step. */
 export function reworkExhausted(state, cause) {
-  return reworkCount(state, cause) >= reworkCap(cause);
+  return reworkCount(state, cause) >= reworkCap(cause, state);
 }
 
 /**
@@ -97,7 +104,7 @@ export function resetRework(state, cause) {
 export function ledgerSnapshot(state) {
   const out = {};
   for (const cause of REWORK_CAUSE_IDS) {
-    out[cause] = { count: reworkCount(state, cause), cap: reworkCap(cause) };
+    out[cause] = { count: reworkCount(state, cause), cap: reworkCap(cause, state) };
   }
   return out;
 }

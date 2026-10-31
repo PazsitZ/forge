@@ -1,0 +1,9 @@
+{
+  "docsDir": "docs",
+  "workflowDir": "docs/workflow",
+  "agentsDir": "agents",
+  "commandsDir": "commands",
+  "promptsDir": "scripts/prompts",
+  "skillsDir": "skills",
+  "maxRework": 3
+}

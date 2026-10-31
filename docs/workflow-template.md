@@ -68,7 +68,12 @@ Recorded when they apply, absent otherwise:
 | `retry` | attempt number on a rejected handoff |
 | `defects` | the rejection reasons or validator findings, verbatim |
 | `resume` | present on the line a resume produced, after it picked the run up |
-| `policy` | reserved for policy decisions (P4) |
+| `policy` | `human` or `auto` — who answered, present on every line that answers a gate |
+
+Under `--policy auto` nobody typed anything, so the line records the rule instead: `answer` holds the
+choice the table made, `interpretation` the reason the table gave (including the findings it refused
+to loop on), `policy` says `auto`. That is what makes an overnight run readable next to a daytime
+one — the same field carries the decision whichever side of the keyboard it came from.
 
 One example per action kind:
 
@@ -82,6 +87,7 @@ One example per action kind:
 {"ts":"2026-10-30T18:31:15.000Z","verb":"next","action":"ask_user","gate":"rework_cap","route":"ask_user:rework_cap"}
 {"ts":"2026-10-30T18:35:00.000Z","verb":"next","action":"abort","stage":"planner","gate":"plan_approval","answer":"Abort","route":"abort"}
 {"ts":"2026-10-30T18:36:00.000Z","verb":"next","action":"done","stage":"docs-writer","route":"done"}
+{"ts":"2026-10-30T18:37:00.000Z","verb":"next","action":"invoke_agent","stage":"coder","gate":"review_approval","answer":"Fix","interpretation":"the review left 2 finding(s) open: \"run.mjs:42 saves state without a temp file\", \"gates.mjs:88 reads state.gate_view before it exists\"","template":"coder-fix-review.md","policy":"auto","route":"invoke_agent:coder"}
 {"ts":"2026-10-30T18:40:00.000Z","verb":"resume","event":"resumed","found":"state","stage":"planner","gate":"plan_approval","awaiting":"user"}
 ```
 

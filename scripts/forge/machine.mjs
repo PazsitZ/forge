@@ -19,8 +19,11 @@ import {
   MODE,
   OPEN_QUESTION_TAGS,
   OPTION,
+  AUTO_SEND_CAP,
   PENDING_DOCS_HEADING,
+  POLICY,
   REWORK_CAP,
+  RUN_FILES,
   REWORK_CAUSE,
   RETRY_CAP,
   STAGE_DEFAULT_TEMPLATE,
@@ -29,6 +32,7 @@ import {
   SUMMARY_LOG_FILES,
   SUMMARY_STAGES_LINE,
   TEMPLATES,
+  REVIEW,
   TEST_RESULT,
   VALIDATOR_STRIKES,
 } from './contract.mjs';
@@ -41,6 +45,8 @@ import { loadTemplate, renderTemplate } from './render.mjs';
 import { DriverError, nowIso } from './util.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import * as policyAuto from './policy-auto.mjs';
+import * as policyHuman from './policy-human.mjs';
 
 // R-P1-3: the correction rides at the END of the same rendered prompt, so a
 // retry costs one appended block rather than a second template per stage.
@@ -105,6 +111,156 @@ export function invokeAgent(state, agent, templateName, vars) {
 }
 
 /**
+ * What a policy is allowed to see about a gate: the facts, not the artifact text.
+ * File contents stay out so a policy cannot be talked into a decision by prose an
+ * agent wrote (R-P4-1), and so the same descriptor can be rebuilt on a machine that
+ * no longer has the files.
+ *
+ * `problems` is the contract verdict and `findings` what the stage itself reported.
+ * They stay apart: one sends an artifact back for a formatting complaint, the other
+ * for a source bug, and a policy that conflated them picks the wrong victim.
+ * `sends` is what makes "one send-back per gate" (R-P4-3) a fact in state rather
+ * than a hope.
+ */
+export function gateDescriptor(state, gateName, action) {
+  const gate = GATES[gateName] || {};
+  const stage = gate.stage || state.current_stage;
+  const verdict = state.verdicts?.[stage] || {};
+  return {
+    id: gateName,
+    stage: stage || null,
+    run_dir: state.run_dir,
+    artifact: action?.present_first?.path || (gate.artifact ? path.join(state.run_dir, gate.artifact) : null),
+    header: gate.header || null,
+    question: action?.question || null,
+    digest: action?.digest ? [...action.digest] : [],
+    certaintyOverride: Boolean(action?.certainty_override),
+    problems: verdict.problems || [],
+    findings: verdict.findings || [],
+    blocking: verdict.blocking || 0,
+    blockingQuestions: verdict.blockingQuestions || [],
+    reportedIssues: verdict.overall === REVIEW.ISSUES_FOUND,
+    testResult: verdict.result || null,
+    docsPending: pendingDocs(state),
+    defects: (state.last_defects && state.last_defects.list) || [],
+    args: state.args,
+    sends: state.auto_sends?.[gateName] || 0,
+    sendCap: AUTO_SEND_CAP,
+  };
+}
+
+/**
+ * R-P4-1: answer the gate the way the run's policy says, or leave it open.
+ *
+ * `human` declines, so the gate stays exactly as P1-P3 left it. `auto` returns a
+ * label which goes through the *same* `GATE_HANDLERS` a typed answer uses — one
+ * machine, two answer sources (AC-P4-12). The label, the reason and the policy land
+ * on the event trail under `policy`.
+ *
+ * Both the live gate and the resumed one come through here, and it writes
+ * `pending_action` itself: the stored bytes must include the policy preview, or a
+ * slip after a resume would re-emit a gate without the fields the human was first
+ * shown. Returns the replacement action, or null when the gate shown stands.
+ */
+function policyAnswer(state, action) {
+  const gateName = action.gate;
+  const decided = resolveWith(state, gateName, action, state.policy === POLICY.AUTO ? policyAuto : policyHuman);
+  if (decided) {
+    // A choice that sent work on leaves nothing pending. An abort keeps its own
+    // record of where the run stopped.
+    if (decided.action !== ACTIONS.ASK_USER && decided.action !== ACTIONS.ABORT) state.pending_action = null;
+    return decided;
+  }
+  // R-P4-6: a human sees who is answering, and what the unattended rule would have
+  // done at this exact gate. Showing the alternative is what makes the two policies
+  // comparable instead of two separate superstitions.
+  action.policy = state.policy || POLICY.HUMAN;
+  try {
+    const preview = policyAuto.resolve(gateDescriptor(state, gateName, action));
+    action.auto = { choice: preview.choice, reason: preview.reason };
+  } catch {
+    // A preview is a courtesy: a policy that cannot produce one for a human run has
+    // no business being shown, and it must not replace the gate itself.
+  }
+  state.pending_action = action;
+  return null;
+}
+
+// One resolution per gate call, whichever policy was asked. A policy that throws is
+// a bug in the policy, and a bug in the policy must not take a run down (AC-P1-14):
+// the error is recorded on state, the gate stays open, and a human answers instead.
+function resolveWith(state, gateName, action, policy) {
+  const descriptor = gateDescriptor(state, gateName, action);
+  let resolution;
+  try {
+    resolution = policy.resolve(descriptor);
+  } catch (e) {
+    state.policy_errors = { ...(state.policy_errors || {}), [gateName]: e.message || String(e) };
+    return null;
+  }
+  if (!resolution || !resolution.choice) return null;
+
+  const option = resolution.choice;
+  trace({
+    policy: POLICY.AUTO,
+    gate: gateName,
+    answer: option,
+    interpretation: resolution.reason,
+    ...(descriptor.certaintyOverride ? { override: true } : {}),
+  });
+
+  // The answer has to be one this gate offers. A handler reads an unknown string as
+  // "the last branch", which is usually Abort, so an invented label would end a run
+  // nobody chose to end.
+  const options = GATES[gateName]?.options || [];
+  const decided = options.includes(option)
+    ? GATE_HANDLERS[gateName](state, option, autoFollowUp(gateName, resolution))
+    : {
+        action: ACTIONS.ABORT,
+        reason: `auto policy answered ${gateName} with "${option}", which is not one of its options (${options.join(' | ')}). Stopping rather than guessing.`,
+      };
+  if (resolution.send_back) {
+    state.auto_sends = { ...(state.auto_sends || {}), [gateName]: descriptor.sends + 1 };
+  }
+  // R-P4-3, R-P4-4: an auto abort carries the condition that caused it, because one
+  // line of reason is all the morning report gets.
+  if (decided.action === ACTIONS.ABORT && resolution.reason && !(decided.reason || '').includes(resolution.reason)) {
+    decided.reason = `${decided.reason || ''} ${resolution.reason}`.trim();
+  }
+  return decided;
+}
+
+// R-P4-8: a send-back still has to tell the next agent what to act on. Every
+// send-back template carries a text placeholder, so an empty string would reach the
+// agent as a literal blank; the policy's own reason stands in, and the findings
+// block (R-P2-8) rides along with it verbatim.
+function autoFollowUp(gateName, resolution) {
+  if (gateName === GATE_ID.review_approval) {
+    return `Apply every finding in ${RUN_FILES.REVIEW_FINDINGS}, then report what changed. (${resolution.reason})`;
+  }
+  return resolution.reason;
+}
+
+// The parts of a validator's verdict a policy reads. Kept small on purpose: state
+// is rewritten on every `next`, and the full verdict carries paths nobody outside
+// this file asks for.
+function verdictSnapshot(verdict) {
+  if (!verdict || verdict.error) return { ok: true, problems: [], error: verdict?.error || null };
+  return {
+    ok: Boolean(verdict.ok),
+    problems: verdict.problems || [],
+    // What the stage itself reported — review issue lines, not contract findings. The
+    // two must stay separable: one is "the file is malformed", the other is "the code
+    // is wrong", and the auto policy sends different work back for each.
+    findings: verdict.findings || [],
+    blocking: verdict.blocking || 0,
+    blockingQuestions: verdict.blockingQuestions || [],
+    overall: verdict.overall || null,
+    result: verdict.result || null,
+  };
+}
+
+/**
  * The action shape for a gate, built from a view. Live and resume share it, which
  * is the only reason a resumed gate can be byte-identical to the live one
  * (AC-P2-15).
@@ -159,11 +315,11 @@ export function askUser(state, gateName, question) {
     certainty_override: action.certainty_override || null,
     fingerprint: artifactFingerprint(view),
   };
-  // R-P1-5: a slip re-emits the pending action *unchanged*. Keeping the bytes
-  // here is what makes "unchanged" mean identical rather than "regenerated and
-  // hopefully the same".
-  state.pending_action = action;
-  return action;
+  // R-P1-5: a slip re-emits the pending action *unchanged*, so the stored bytes are
+  // written by `policyAnswer` — including the policy fields, which are part of what
+  // the human was first shown. R-P4-1: under `auto` the gate never waits.
+  const decided = policyAnswer(state, action);
+  return decided || action;
 }
 
 /**
@@ -190,6 +346,10 @@ export function recordFindings(state, stage) {
   if (verdict.error) {
     state.validator_errors = { ...(state.validator_errors || {}), [stage]: verdict.error };
   }
+  // R-P4-2: keep the numbers, not only the prose. A policy that re-read the
+  // artifact would reach its own verdict on the same file, and two verdicts on one
+  // artifact is how a run ends up arguing with itself.
+  state.verdicts = { ...(state.verdicts || {}), [stage]: verdictSnapshot(verdict) };
   state.findings = state.findings || {};
   if (verdict.ok || !verdict.problems.length) {
     delete state.findings[stage];
@@ -387,7 +547,7 @@ export const REWORK_ADVANCE = {
  */
 function rework(state, cause, vars, sendBack) {
   const count = bumpRework(state, cause);
-  trace({ rework: { cause, count, cap: reworkCap(cause) } });
+  trace({ rework: { cause, count, cap: reworkCap(cause, state) } });
   if (!reworkExhausted(state, cause)) {
     state.rework_gate = null;
     return sendBack();
@@ -395,7 +555,7 @@ function rework(state, cause, vars, sendBack) {
   // Keep what the blocked round would have used: `Retry` has to perform the same
   // send-back, and a cap gate that lost the reason would refund a round the agent
   // then fills with less information than it had the first time.
-  state.rework_gate = { cause, count, cap: reworkCap(cause), vars: vars || {} };
+  state.rework_gate = { cause, count, cap: reworkCap(cause, state), vars: vars || {} };
   return askUser(state, GATE_ID.rework_cap);
 }
 

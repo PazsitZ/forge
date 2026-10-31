@@ -15,9 +15,9 @@
 // the session, and keeps this file free of model-loop code.
 
 import fs from 'node:fs';
-import { ACTIONS, VERB } from './forge/contract.mjs';
+import { ACTIONS, DOCTOR_STATUS, VERB } from './forge/contract.mjs';
 import { emit } from './forge/log.mjs';
-import { doNext, doStart, doStatus } from './forge/run.mjs';
+import { doDoctor, doNext, doStart, doStatus } from './forge/run.mjs';
 import { errorAction } from './forge/util.mjs';
 
 // R-P1-5: the answer arrives as bytes on stdin, not as an argv element.
@@ -70,14 +70,22 @@ function main() {
   const flagged = typeof flags['user-response'] === 'string' ? flags['user-response'] : undefined;
   const answer = piped !== null && String(piped).trim() !== '' ? piped : flagged;
 
+  // R-P4-1: `--policy` is read here and recorded in state by `start`. The other
+  // verbs take no policy flag on purpose — a run answers its gates the way it
+  // started, and a nightly script that forgets the flag on the second call does not
+  // spend the night asking questions.
+  // `--root` says which project the run works in; config resolves its relative paths
+  // against it. Default is the cwd, which is why ordinary use needs neither flag.
+  const options = { policy: flags.policy, root: flags.root };
+
   let action;
   // `status` is a read, not a decision: it prints and writes no trail line, so a
   // host watching a long run can ask "where is it?" as often as it likes without
   // filling events.jsonl with questions (R-P3-7, R-P3-9).
-  const CALLABLE = [VERB.START, VERB.NEXT, VERB.STATUS];
+  const CALLABLE = [VERB.START, VERB.NEXT, VERB.STATUS, VERB.DOCTOR];
   let trail = true;
   if (verb === VERB.START) {
-    action = doStart(flags.args, answer);
+    action = doStart(flags.args, answer, options);
   } else if (verb === VERB.NEXT) {
     if (!flags.run) {
       action = errorAction('next requires --run <dir>');
@@ -85,6 +93,10 @@ function main() {
       const hasAnswer = answer !== undefined && answer !== null && String(answer).trim() !== '';
       action = doNext(flags.run, hasAnswer, hasAnswer ? answer : undefined);
     }
+  } else if (verb === VERB.DOCTOR) {
+    // R-P4-8: an install health report, and the same checks `start` refuses on. It takes
+    // no run directory because it is a statement about the install, not about a run.
+    action = doDoctor(options);
   } else if (verb === VERB.STATUS) {
     if (!flags.run) {
       action = errorAction(`${VERB.STATUS} requires --run <dir>`);
@@ -99,7 +111,11 @@ function main() {
   // Non-zero only for a refusal. A recoverable action — a gate, a wait, a rejected
   // handoff — is the pipeline working, and a host that treated it as a failure
   // would stop a run that had nothing wrong with it (AC-P1-14, R-P3-6).
-  process.exit(action.action === ACTIONS.ERROR ? 1 : 0);
+  // R-P3-11 holds for the pipeline: a gate, a wait or a refusal exits 0. `doctor` is the
+  // one exception R-P4-8 asks for, because a preflight has to be able to fail a build
+  // step — an install that fails its checks must stop something, not print JSON and pass.
+  const brokenInstall = action.action === ACTIONS.DOCTOR && action.status === DOCTOR_STATUS.FAIL;
+  process.exit(action.action === ACTIONS.ERROR || brokenInstall ? 1 : 0);
 }
 
 try {

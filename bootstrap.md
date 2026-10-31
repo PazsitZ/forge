@@ -167,23 +167,57 @@ the driver resolves its siblings at runtime, so a partial copy fails at the firs
 | Path | Required | What it is |
 |---|---|---|
 | `scripts/forge-driver.mjs` | yes | Entry point. `{driver-script}` points here. Parses argv, dispatches, prints one JSON action. |
-| `scripts/forge/` | yes | The modules the entry imports: `contract.mjs` (pipeline vocabulary), `paths.mjs`, `util.mjs`, `state.mjs`, `handoff.mjs`, `render.mjs`, `gates.mjs`, `machine.mjs` (routing), `run.mjs` (verbs). Import by relative path — renaming or flattening this directory breaks the driver at import time. |
+| `scripts/forge/` | yes | The modules the entry imports: `contract.mjs` (pipeline vocabulary), `paths.mjs`, `config.mjs`, `doctor.mjs`, `util.mjs`, `state.mjs`, `handoff.mjs`, `render.mjs`, `gates.mjs`, `validators.mjs`, `ledger.mjs`, `log.mjs`, `policy-human.mjs`, `policy-auto.mjs`, `machine.mjs` (routing), `run.mjs` (verbs). Import by relative path — renaming or flattening this directory breaks the driver at import time. |
 | `scripts/prompts/` | yes | The 12 per-stage prompt templates the driver renders. |
-| `scripts/forge.json` | no — **does not exist yet** | Optional user configuration (`auto_approve`, `caps`, `max_agent_reinvocations`), added by phase P4. Until then the driver ships no config file and reads none; do not create an empty one, and do not write a copy step that expects it. |
+| `scripts/forge.json` | yes | Configuration: where the directories are, and how many times a stage may be sent back. See [Configuration](#configuration) below. |
+| `hooks/tool_guard.py` | only for unattended runs | The `PreToolUse` guard `scripts/nightly/nightly-settings.json` names. If nightly runs without it, nothing stops a model from deleting the tree. |
 
 **Copy step** (host-relative target chosen during bootstrap — `{driver-script}`'s directory is the
 same one):
 
 ```bash
-cp -R <source>/scripts/forge-driver.mjs <source>/scripts/forge <source>/scripts/prompts <target>/scripts/
+cp -R <source>/scripts/forge-driver.mjs <source>/scripts/forge <source>/scripts/prompts <source>/scripts/forge.json <target>/scripts/
+cp -R <source>/hooks <target>/hooks   # unattended runs only
 ```
 
-Verify the install by asking the driver for help — it must exit without an import error:
+Verify the install with the driver's own health check, which exits non-zero on a partial
+copy, a missing template, an unreadable config file, or a guard that was never copied:
 
 ```bash
-node <target>/scripts/forge-driver.mjs
-# expected: {"action":"error","message":"usage: forge-driver.mjs start|next ..."}
+node <target>/scripts/forge-driver.mjs doctor
+# expected: {"status":"ok", ...} and exit code 0
 ```
+
+---
+
+## Configuration
+
+`scripts/forge.json` answers "where does this project keep things", so the driver does not
+have to assume. It is optional — every key has a default equal to the layout bootstrap
+produces — but a key that is present must be well-formed. Resolution order is command line,
+environment, this file, defaults; `doctor` prints the value and the source of each key.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `docsDir` | `docs` | Project documentation root. |
+| `workflowDir` | `docs/workflow` | Where run directories are created. |
+| `agentsDir` | `agents` | Where the host looks for `agents/*.md`. |
+| `commandsDir` | `commands` | Where the host looks for `commands/forge.md`. |
+| `promptsDir` | `scripts/prompts` | Where the driver reads its templates. |
+| `skillsDir` | `skills` | Where the host discovers skills. |
+| `maxRework` | `3` | How many times one stage may be sent back for one cause before the run stops and asks. |
+
+Relative values are resolved against the driver's own location for the install-side keys
+(`agentsDir`, `commandsDir`, `promptsDir`, `skillsDir`) and against the project being worked
+on for `docsDir` and `workflowDir`. Environment overrides exist for nightly and CI runs that
+cannot edit a checkout: `FORGE_DOCS_DIR`, `FORGE_WORKFLOW_DIR`, `FORGE_AGENTS_DIR`,
+`FORGE_COMMANDS_DIR`, `FORGE_PROMPTS_DIR`, `FORGE_SKILLS_DIR`, `FORGE_MAX_REWORK`.
+
+**A leftover placeholder is fatal, by design.** A value containing `{` or `}` — a
+`{workflow-dir}` bootstrap forgot to substitute — stops the driver before it creates
+anything, naming the key. take 1 resolved such a token at run time and created a directory
+named `{workflow-dir}` (F14), which looked like a working pipeline until the run it was
+hiding came out wrong.
 
 ---
 

@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handoffPayload, writeStageArtifacts } from './fake-host.mjs';
+import { handoffPayload, workflowDirFor, writeStageArtifacts } from './fake-host.mjs';
 import { REWORK_CAUSE_IDS, STATE_VERSION } from '../../scripts/forge/contract.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -241,7 +241,7 @@ test('idea-first mode: plain task text, no run dir, no leading slash, no .md suf
   // survive un-rendered here since we're running pre-bootstrap.
   assertNoRawPlaceholders(r.json.task_prompt, ['{workflow-dir}']);
 
-  const runDir = path.join(cwd, '{workflow-dir}', `run-${r.json.ts}`);
+  const runDir = path.join(workflowDirFor(cwd), `run-${r.json.ts}`);
   const state = readState(runDir);
   assert.equal(state.mode, 'idea-first');
   assert.equal(state.current_stage, 'planner');
@@ -268,7 +268,7 @@ test('doc-first mode: a .md file that exists, named by relative path', () => {
   assert.equal(r.json.action, 'invoke_agent');
   assert.equal(r.json.agent, 'planner');
   assert.match(r.json.task_prompt, /doc-first mode/);
-  const runDir = path.join(cwd, '{workflow-dir}', `run-${r.json.ts}`);
+  const runDir = path.join(workflowDirFor(cwd), `run-${r.json.ts}`);
   assert.equal(readState(runDir).mode, 'doc-first');
 });
 
@@ -280,7 +280,7 @@ test('a non-existent path opens mode_ambiguous instead of inventing a doc-first 
   assert.equal(r.json.gate, 'mode_ambiguous');
   assert.deepEqual(r.json.options, ['Treat as an idea', 'Abort']);
   // The whole point: nothing was created to be wrong.
-  assert.equal(fs.existsSync(path.join(cwd, '{workflow-dir}')), false, 'mode_ambiguous creates no run directory');
+  assert.equal(fs.existsSync(workflowDirFor(cwd)), false, 'mode_ambiguous creates no run directory');
 });
 
 test('doc-first mode: an existing .md named by absolute path', () => {
@@ -302,7 +302,7 @@ test('mode ordering: an existing directory wins as resume even when its name end
   // Resume, not doc-first: the directory check runs before the extension check,
   // and an empty directory has no artifacts to route on.
   assert.ok(r.json.reason.includes(runDirLike));
-  assert.equal(fs.existsSync(path.join(cwd, '{workflow-dir}')), false);
+  assert.equal(fs.existsSync(workflowDirFor(cwd)), false);
 });
 
 // ===========================================================================

@@ -96,22 +96,21 @@ const stripMd = (s) => s.replace(/[*`_]/g, '').trim();
 // ---- SC-planner-1..6 ------------------------------------------------------
 
 /**
- * The planner's artifact contract, ported from `scripts/nightly/gate.sh`
+ * The planner's artifact contract, ported from the nightly guard script
  * (R-P2-9) with two changes the v2 design requires:
  *   - `## Hazards` is required, because `agents/planner.md` requires it even
- *     though gate.sh's list predates it;
- *   - `[BLOCKING]` reports instead of aborting. gate.sh has no human on the
+ *     though the guard's list predates it;
+ *   - `[BLOCKING]` reports instead of aborting. The guard had no human on the
  *     line; the pipeline does (R-P2-3), so a blocking item blocks `sure` and a
  *     human may still approve despite it.
  */
 export function validatePlan(runDir) {
   const problems = [];
-  let blocking = 0;
   const planPath = path.join(runDir, RUN_FILES.PLAN);
   const plan = readText(planPath);
 
   if (plan === null) {
-    return { ok: false, problems: [`plan.md does not exist at ${planPath}`], blocking: 0, openQuestions: [] };
+    return { ok: false, problems: [`plan.md does not exist at ${planPath}`], blocking: 0, openQuestions: [], blockingQuestions: [] };
   }
 
   // (1) every required section present and non-empty (SC-planner-1, SC-planner-6)
@@ -168,17 +167,22 @@ export function validatePlan(runDir) {
 
   // (4) Open questions: tagged, and [BLOCKING] reported (SC-planner-4)
   const openQuestions = [];
+  // R-P4-5: the blocking items are kept as their own list, because the auto policy
+  // has to name each one in its abort, not just how many there were.
+  const blockingQuestions = [];
   for (const line of (sections['Open questions'] || '').split('\n')) {
     const bullet = line.trim().match(/^[-*]\s+(.*)$/);
     if (!bullet) continue;
     const text = bullet[1].trim();
     if (!text) continue;
     openQuestions.push(text);
-    if (text.includes(OPEN_QUESTION_TAGS.BLOCKING)) blocking += 1;
-    else if (!text.includes(OPEN_QUESTION_TAGS.VERIFY)) {
+    if (text.includes(OPEN_QUESTION_TAGS.BLOCKING)) {
+      blockingQuestions.push(text);
+    } else if (!text.includes(OPEN_QUESTION_TAGS.VERIFY)) {
       problems.push(`open question "${truncate(text)}" carries no ${OPEN_QUESTION_TAGS.BLOCKING} or ${OPEN_QUESTION_TAGS.VERIFY} tag`);
     }
   }
+  const blocking = blockingQuestions.length;
   if (blocking) {
     problems.push(`${blocking} ${OPEN_QUESTION_TAGS.BLOCKING} item(s) in the plan — genuinely unresolvable, cannot proceed`);
   }
@@ -207,7 +211,7 @@ export function validatePlan(runDir) {
     if (medium) problems.push(`${medium} autopilot decision(s) at medium confidence — cite a concrete source for each or downgrade the claim`);
   }
 
-  return { ok: problems.length === 0, problems, blocking, openQuestions };
+  return { ok: problems.length === 0, problems, blocking, openQuestions, blockingQuestions };
 }
 
 // ---- SC-coder-2..4 --------------------------------------------------------
@@ -301,7 +305,9 @@ export function validateReview(runDir) {
     }
   }
 
-  return { ok: problems.length === 0, problems, overall, findingsPath };
+  // `findings` are the actionable lines the reviewer reported — R-P4-2 reads the
+  // count, and the abort reason quotes them, so they have to survive the call.
+  return { ok: problems.length === 0, problems, overall, findingsPath, findings: issueLines };
 }
 
 // ---- SC-test-1..4 ---------------------------------------------------------
@@ -350,7 +356,9 @@ export function validateTests(runDir) {
     }
   }
 
-  return { ok: problems.length === 0, problems };
+  // R-P4-2: `result` is what the auto policy reads at the test gate, so it has to
+  // survive the call instead of being re-parsed there.
+  return { ok: problems.length === 0, problems, result };
 }
 
 // ---- SC-docs-1..5 ---------------------------------------------------------

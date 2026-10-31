@@ -18,12 +18,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ARTIFACTS, HANDOFF } from '../../scripts/forge/contract.mjs';
+import { resolveConfig } from '../../scripts/forge/config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..', '..');
 const DRIVER = path.join(ROOT, 'scripts', 'forge-driver.mjs');
 
-/** The literal the driver uses until bootstrap substitutes it. */
+/**
+ * Where a run directory lands for a project rooted at `cwd`. R-P4-7 moved this out of
+ * the driver's source and into config, so the harness asks config rather than repeating
+ * the path — a config change must move the tests, not silently split them in two.
+ */
+export function workflowDirFor(cwd, env) {
+  // A rejected config is the outcome under test in AC-P4-7, so the harness reports "no run
+  // directory" rather than throwing on the driver's behalf.
+  try {
+    return resolveConfig({ root: cwd, env: env ? { ...process.env, ...env } : process.env }).values.workflowDir;
+  } catch {
+    return null;
+  }
+}
+
+/** The install-time placeholder, kept for transcripts of pre-bootstrap runs. */
 export const WORKFLOW_TOKEN = '{workflow-dir}';
 
 // ---- temp trees ----------------------------------------------------------
@@ -56,6 +72,9 @@ export function drive(verb, opts = {}) {
   for (const extra of opts.extraArgv || []) argv.push(extra);
   const res = spawnSync(process.execPath, [DRIVER, ...argv], {
     cwd: opts.cwd,
+    // Config arrives through the environment exactly as nightly exports it (R-P4-7).
+    // Without this, a scenario could only ever test the default configuration.
+    env: opts.env ? { ...process.env, ...opts.env } : undefined,
     encoding: 'utf8',
     // Answers arrive on stdin exactly as a shell would hand them over: as bytes,
     // not as an argv element that went through quote removal (R-P1-6).
@@ -221,14 +240,13 @@ export function readState(runDir) {
 // ---- run discovery -------------------------------------------------------
 
 /**
- * Start a run and return its directory. The driver creates
- * `<cwd>/{workflow-dir}/run-<ts>` because bootstrap has not substituted the
- * token; find it rather than recomputing the timestamp.
+ * Start a run and return its directory. The run lands in the configured workflow
+ * directory under `cwd`; find it rather than recomputing the timestamp.
  */
-export function startRun(cwd, args) {
-  const res = drive('start', { args, cwd });
-  const base = path.join(cwd, WORKFLOW_TOKEN);
-  const entries = fs.existsSync(base) ? fs.readdirSync(base) : [];
+export function startRun(cwd, args, extraArgv = [], env = undefined) {
+  const res = drive('start', { args, cwd, extraArgv, env });
+  const base = workflowDirFor(cwd, env);
+  const entries = base && fs.existsSync(base) ? fs.readdirSync(base) : [];
   const runDir = entries.length ? path.join(base, entries.sort().at(-1)) : null;
   return { res, runDir, ts: runDir ? runDir.match(/run-(\d{8}-\d{6})/)?.[1] : null };
 }
@@ -256,13 +274,17 @@ export function normalize(value, ctx) {
  *   { handoff: 'stage', payload, format, why }  write that stage's handoff
  *   { answer: 'text' }                      answer the open gate
  *   { artifact: 'name', text }              write a file, no handoff
- *   { expect: 'action' }                    assert next action name (recorded)
+ * @param {{args?: string, policy?: string|null}} [options] `policy` is R-P4-1: the
+ *   gate policy the run starts under, passed exactly as a host passes it — a CLI
+ *   flag, nothing injected. Every later call reads it back out of state, which is
+ *   half of what the P4 scenarios are there to prove.
+ *
  * @returns {{steps: object[], transcript: string, runDir: string|null, error: string|null}}
  */
-export function runScenario(script, { args = 'build a widget' } = {}) {
+export function runScenario(script, { args = 'build a widget', policy = null, env = undefined } = {}) {
   const cwd = hostCwd();
-  const started = startRun(cwd, args);
-  const steps = [{ call: 'start', args, status: started.res.status, action: started.res.json }];
+  const started = startRun(cwd, args, policy ? ['--policy', policy] : [], env);
+  const steps = [{ call: 'start', args, policy: policy || null, status: started.res.status, action: started.res.json }];
   const ctx = { runDir: started.runDir, ts: started.ts };
 
   if (!started.runDir) {

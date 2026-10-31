@@ -27,6 +27,12 @@ model: sonnet
 1. Run `node {driver-script} start --args "$ARGUMENTS"`. Read the JSON output. Note `run_dir`.
    - If this command fails to execute (Node missing / cannot shell out), abort with:
      `forge requires Node and {driver-script}; the orchestrator cannot run without it.`
+   - If it answers `error` with "this install is not ready to run a pipeline", run
+     `node {driver-script} doctor`, report the failing checks, and stop. The driver created
+     nothing; a template or agent definition is missing from the install, and starting again
+     will not fix it.
+   - Do not pass `--policy`. `--policy auto` answers gates from a rule table without asking,
+     which is what a nightly does; an interactive `/forge` is the case that has a user.
 2. Loop on the action's `action` field:
    - `invoke_agent` → output one line `→ invoking {agent}`; invoke Task with
      `subagent_type={agent}` and `prompt={task_prompt}` **verbatim** (no edits, no additions).
@@ -80,6 +86,11 @@ state file or the handoffs yourself.
   action you are handling, not the one you remember from `start`.
 - `present_first` / `digest` — see the `ask_user` branch above. A digest is one line per
   finding, never file contents; the file itself arrives through `present_first`.
+- `policy` / `auto` — every `ask_user` names the policy that produced it (`human` here) and
+  carries `auto`: what the unattended rule table would have decided, and why. Print it as one
+  line after the question — "unattended, this run would have `Approve`d: the plan validator
+  reported no problems" — and say the user's own answer overrides it. It is context, not an
+  argument: the gate is waiting because a person is expected to answer it.
 - `cause` / `count` / `cap` — present only on `rework_cap`, the gate a rework loop hits when
   one specific kind of send-back has hit its limit (3 rounds) ("The plan has been sent back for
   revision 3 times…"). The question already names the loop and says concretely what

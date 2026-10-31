@@ -12,3 +12,6 @@
 
 - 2026-10-31 — [a multi-round fixture must vary the artifact](2026-10-31-multi-round-fixtures-must-vary-the-artifact.md) — the driver rejects a handoff identical to the one it consumed, so a copied fixture fails as "stale input" one step from the real bug.
 - 2026-10-31 — [new strings go in `contract.mjs`, not the module needing them](2026-10-31-new-strings-go-in-contract-not-the-module.md) — the purity check flags any literal duplicating a contract value, field keys and verbs included.
+- 2026-10-31 — [an absence grep needs `-e` and a status check](2026-10-31-absence-greps-need-e-and-a-status-check.md) — extra patterns become filenames and a broken search looks like a clean tree; escape dots, use `-e`, prove the grep can fail.
+- 2026-10-31 — [a spawned child inherits the parent's `$PWD`](2026-10-31-a-spawned-child-inherits-the-parent-pwd.md) — resolve project paths from `process.cwd()`, install paths from `import.meta.url`; never from `PWD`.
+- 2026-10-31 — [a health check cannot import what it checks](2026-10-31-a-health-check-cannot-import-what-it-checks.md) — a missing module kills the process before `doctor` runs, so assert that failure on exit code and stderr.

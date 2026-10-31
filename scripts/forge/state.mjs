@@ -8,7 +8,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { ACTIONS, AWAITING, AFTER_PLANNER, CLI_COMMAND, STATE_VERSION } from './contract.mjs';
+import { ACTIONS, AWAITING, AFTER_PLANNER, CLI_COMMAND, POLICY, STATE_VERSION } from './contract.mjs';
 import { STATE_FILENAME } from './paths.mjs';
 import { seedLedger } from './ledger.mjs';
 import { DriverError, nowIso } from './util.mjs';
@@ -123,7 +123,12 @@ export function saveState(runDir, state) {
   }
 }
 
-export function seedState(ts, runDir, mode, args, currentStage, expectedHandoff) {
+/**
+ * The state of a new run. `policy` is recorded here and never re-derived (R-P4-1):
+ * every later call reads it back, so a nightly script that forgets the flag on the
+ * second invocation does not spend the night asking questions.
+ */
+export function seedState(ts, runDir, mode, args, currentStage, expectedHandoff, policy = POLICY.HUMAN) {
   return {
     ts,
     run_dir: runDir,
@@ -141,6 +146,14 @@ export function seedState(ts, runDir, mode, args, currentStage, expectedHandoff)
     // The send-back a cap gate blocked, kept so `Retry` can perform it and
     // `Proceed anyway` can take the advance route instead of re-deriving either.
     rework_gate: null,
+    // R-P4-1: which policy answers this run's gates, and R-P4-3: how many send-backs
+    // each gate has already had from it. Both state, so both survive a crash — a
+    // policy whose counters live only in memory can send the same work back twice.
+    policy,
+    auto_sends: {},
+    // The last verdict each stage's artifact contract produced, so a policy reads the
+    // same numbers the gate digest shows instead of forming its own from the files.
+    verdicts: {},
     gate: null,
     after_planner: AFTER_PLANNER.GATE,
     pending_template: null,

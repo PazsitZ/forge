@@ -18,23 +18,27 @@ to `master` only when **all** its ACs are green.
 | Take 1 (C3) | committed on branch; 81 tests pass; **F1–F18 unfixed**, abandoned as WIP/buggy |
 | v2 design (D1–D15) | done — `docs/todo/forge-driver-v2-design.md` |
 | v2 plan (P0–P5) | done — `docs/todo/forge-driver-v2-plan.md` + `docs/todo/phases/` |
-| `scripts/forge/` modules | **13 present** — contract, util, paths, state, handoff, interpret, render, gates, validators, machine, run, ledger, log. Still owed from the plan's layout: `config.mjs` + `policy-*.mjs` (P4) |
+| `scripts/forge/` modules | **17 present** — config, contract, doctor, gates, handoff, interpret, ledger, log, machine, paths, policy-auto, policy-human, render, run, state, util, validators |
+| gate policies | **done** (P4) — `policy-human.mjs` abstains, `policy-auto.mjs` is the table; both answer through the machine's own `GATE_HANDLERS` |
+| config + `doctor` | **done** (P4) — `scripts/forge.json`, CLI → env → file → defaults, `{placeholder}` fatal; `doctor` verb with nine checks and exit 0/1 |
+| nightly + report | **done** (P4) — `nightly-forge.sh` executes the driver's actions, `gate.sh` deleted, `handoff_json.mjs` adapter, `report.py` reads the trail |
 | stage validators | **done** (P2) — `scripts/forge/validators.mjs`, five stages, read-only, one correction round then the stage's gate |
 | rework budgets | **done** (P3) — `scripts/forge/ledger.mjs`, per cause, cap 3, one `rework_cap` gate; take-1's `escalations` deleted |
 | decision trail + `status` | **done** (P3) — `events.jsonl` via the single `log.emit()` door; `status --run DIR` reads without advancing |
-| `scripts/forge.json` | **not started** |
-| `tests/scripts/fake-host.mjs` harness | **done** — plus `record-golden.mjs` and 5 golden transcripts |
-| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **landed** — phases 0–3 implemented (8 + 14 + 18 + 11 scenarios), 4–5 skipped stubs carrying their scenario lists |
-| `hooks/tool_guard.py` | **not started** |
+| `scripts/forge.json` | **done** (P4) — six paths + `maxRework`, sourced per key |
+| `tests/scripts/fake-host.mjs` harness | **done** — plus `record-golden.mjs` and 7 golden transcripts; passes `--policy` and `FORGE_*` through the real CLI |
+| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **landed** — phases 0–4 implemented (8 + 14 + 18 + 11 + 12 scenarios), phase 5 a skipped stub carrying its list |
+| `hooks/tool_guard.py` | **done** (P4) — tracked, referenced by `nightly-settings.json`, copied by `bootstrap.md`, checked by `doctor` |
 | branch vs `master` | **rebased onto `dfe0b41`** (master tip, incl. explore-space skill) — step 0 done |
 
-**Current position: P3 complete — rework is budgeted by cause, every decision is on the trail, and a
-run can be asked where it got to.**
-47 / 69 ACs met (P0-1..7, P1-1..14, P2-1..15, P3-1..11; AC-P0-8 stays partial — the `forge.json` row
-awaits P4). Acceptance scenarios: 51 implemented across phases 0–3 (8 + 14 + 18 + 11), 21 landed
-skipped for P4–P5 per R-P0-6.
-Suite: 134 pass / 21 skipped / 0 fail (155 total). Legacy 78/78, contract 8/8, goldens re-baselined
-once for P3 (`events.jsonl` joins the completed run's log list).
+**Current position: P4 complete — gates have a policy, paths have a source, installs have a health
+check, and the nightly executes the driver instead of competing with it. Only P5 (second host +
+hygiene) is open.**
+60 / 69 ACs met (P0-1..8, P1-1..14, P2-1..15, P3-1..11, P4-1..12 — AC-P0-8 closed when `forge.json`
+arrived in P4). Acceptance scenarios: 63 implemented across phases 0–4 (8 + 14 + 18 + 11 + 12), 9
+landed skipped for P5 per R-P0-6.
+Suite: 146 pass / 9 skipped / 0 fail (155 total). Legacy 75/75, contract 8/8, goldens re-baselined
+once for P4 (gate actions carry `policy` and the `auto` preview); `ideal.jsonl` unchanged since.
 
 ---
 
@@ -69,7 +73,7 @@ yes · `git diff master -- agents/` = dispatcher deletion only.
 | ~~docs-writer prompt covers only master's Part A~~ — **fixed 2026-10-30 (P2)**: prompt now names Parts A–D, `{living-docs-dir}`, design-doc closure and the `docs-updates.md` audit log, and passes `planner.md` (carries `source_doc`), which it omitted | `scripts/prompts/docs-writer.md` | done |
 | `.gitignore` now ignores `assets/pipeline.py` and `docs/lessons/`, which **AC-P5-6 requires tracked** | `git status --ignored` shows `!! assets/pipeline.py`, `!! docs/lessons/` | P5 (or a small P4 rule change) |
 | v2 planning docs are tracked while sibling `docs/todo/*` files are ignored by master's `/docs/todo/` rule — inconsistent state | `docs/todo/20261022-*`, `paralell-coder.md`, `archive/` show `!!` | P5 hygiene decision |
-| `commands/forge-autopilot.md` is **untracked**, but AC-P0-7 says "mark it deprecated in its first five lines" — untracked cannot be marked | `git status` | P0: commit then stamp, or amend the AC |
+| ~~`commands/forge-autopilot.md` is **untracked**, but AC-P0-7 says "mark it deprecated in its first five lines" — untracked cannot be marked~~ — **resolved in P4**: stamped with the deprecation header, then removed from the live surface for AC-P4-10; backup at `~/repo/.forge-backups/forge-autopilot.md.20261031` | `git status` | done |
 | `scripts/nightly/` remains untracked (AC-P4-10 requires editing `nightly-forge.sh`) | `git status` | P4: must be tracked before editing |
 
 ### Step 0b — template drift fixes (done 2026-10-30)
@@ -135,14 +139,13 @@ Closes: F18, template drift, H1. Depends: —.
       without `package.json`. Working forms: `node --test` (recursive, naming-pattern discovery)
       and `node --test "tests/scripts/*.test.mjs"`. `p0_suite_discovery` therefore asserts the
       naming convention plus a single-file run of the legacy suite instead of a directory run.
-- [x] AC-P0-7 — `commands/forge-autopilot.md` opens with a deprecation header naming P4;
-      `agents/dispatcher.md` absent. **Note:** `forge-autopilot.md` is untracked in this checkout
-      (like `scripts/nightly/`), so the header exists on disk but is not in any commit here.
-- [~] AC-P0-8 — `bootstrap.md` gained an Install layout table (`scripts/forge-driver.mjs`,
-      `scripts/forge/`, `scripts/prompts/`, `scripts/forge.json`) and a copy step, verified by
-      `p0_bootstrap_modules_documented`. **Partly by omission:** the `forge.json` row is marked
-      **does not exist yet — added by P4**, because an install table row or `cp` line for a
-      missing file makes every bootstrap following it fail. Full satisfaction needs D8.
+- [x] AC-P0-7 — `agents/dispatcher.md` absent. `commands/forge-autopilot.md` carried the P4 deprecation
+      header and was **deleted in P4** as a retired surface (AC-P4-10); it was untracked, so the removal
+      is not in any commit — the copy is at `~/repo/.forge-backups/forge-autopilot.md.20261031`.
+- [x] AC-P0-8 — `bootstrap.md` documents the Install layout (`scripts/forge-driver.mjs`,
+      `scripts/forge/`, `scripts/prompts/`, `scripts/forge.json`, `hooks/`) and the copy step, verified by
+      `p0_bootstrap_modules_documented`. Held at `[~]` through P0–P3 because a `cp` line for a file that
+      did not exist would fail every bootstrap; closed when P4 shipped `forge.json`.
 
 **Phase gate:** all 8 green → merge.
 
@@ -313,22 +316,56 @@ Changelog: `docs/changelog/20261031-forge-driver-v2-p3-legibility.md`
 ## P4 — unattended + config (vehicle: `/forge` run)
 
 Goal: `--policy auto`, nightly retarget, `tool_guard.py`, `forge.json`, `doctor`.
-Decisions: D9, D10. Closes: F12, F13, F15, F16, H5, H8. Depends: P3.
+Decisions: D9, D10. Closes: F12, F13, F15, F16, H5, H8. Depends: P3. Implemented by hand like P0–P3:
+the phase rewrites the gate-routing core, so the run under test could not be routed by the table it
+installs. See the run record for the reasoning and for what to dogfood first.
 
-- [ ] AC-P4-1 — no `--policy` = identical to P3; payload shows `policy: human` + auto preview
-- [ ] AC-P4-2 — `--policy auto`, all `sure`, clean validators → `done`, zero `ask_user`, zero re-invokes
-- [ ] AC-P4-3 — findings at `review_approval` → exactly one `Fix` send-back; again → `abort`
-- [ ] AC-P4-4 — `[BLOCKING]` plan aborts before coder invoke, names item; `[VERIFY]` alone does not abort
-- [ ] AC-P4-5 — `coder_unsure`/`coder_user_fix`/`agent_output_invalid`/`rework_cap` abort under auto; unknown id aborts (no default)
-- [ ] AC-P4-6 — `docs_sync` resolved by policy; resolution recorded in `events.jsonl`; matches R-P4-2
-- [ ] AC-P4-7 — config resolved from driver location regardless of cwd; `{placeholder}` fails at startup; `FORGE_WORKFLOW_DIR` overrides; nothing created before validation
-- [ ] AC-P4-8 — `doctor` on healthy install exits 0, lists each check
-- [ ] AC-P4-9 — `doctor` on broken install exits 1, names every failure; `start` refuses, no run dir
-- [ ] AC-P4-10 — no file references `forge-legacy-autopilot`/`gate.sh`/`forge-autopilot`; nightly drives `--policy auto`; `report.py` renders a harness run
-- [ ] AC-P4-11 — `hooks/tool_guard.py` tracked, is the path `nightly-settings.json` points at, blocks dangerous cmds, allows safe ones
-- [ ] AC-P4-12 — identical inputs: `human` and `auto` action sequences identical except at gate resolution
+- [x] AC-P4-1 — no `--policy` = P3 routing; payload carries `policy: human` + an `auto` preview naming the choice and reason; `--policy` belongs to `start`, later verbs read state
+- [x] AC-P4-2 — `--policy auto`, all `sure`, clean validators → `done`; zero `ask_user`, zero re-invokes, every gate decision on the trail
+- [x] AC-P4-3 — findings at `review_approval` → exactly one `Fix` send-back naming the findings; again → `abort` quoting them; `state.auto_sends` = `{review_approval: 1}`
+- [x] AC-P4-4 — `[BLOCKING]` plan aborts quoting the item, before any coder invoke; a `[VERIFY]`-only plan reaches `done`
+- [x] AC-P4-5 — `coder_unsure` aborts live under auto; `agent_output_invalid`, `rework_cap` and an invented id abort with "no policy rule"; unknown gate names its id + artifact.
+      **Deviation:** AC names `coder_user_fix`, which in v2 is a ledger cause, not a gate id — `rework_cap` is the gate that fires when a budget runs out
+- [x] AC-P4-6 — `docs_sync` resolved by policy to `Skip`, named documents recorded in the trail and `state.docs_skipped`, run still reaches `done` (matches the settled R-P4-2 answer)
+- [x] AC-P4-7 — config resolves from CLI → env → `scripts/forge.json` → defaults with the winning source named; a `{placeholder}` value fails at startup naming key and source; `FORGE_WORKFLOW_DIR` relocates runs; nothing is created before validation
+- [x] AC-P4-8 — `doctor` on this checkout: `status: ok`, all nine checks listed, exit 0
+- [x] AC-P4-9 — `doctor` with a broken install: exit 1 naming `config`/`agents`/`templates`/`workflow_dir`; `start` refuses, creates no run directory, and a module import crash is asserted separately (a driver cannot import the module it is missing)
+- [x] AC-P4-10 — `gate.sh` deleted; no live surface references the retired autopilot names; `nightly-forge.sh` starts `--policy auto` and executes the driver's actions; `report.py` renders a harness run directory
+- [x] AC-P4-11 — `hooks/tool_guard.py` tracked, is the path `nightly-settings.json` points at, blocks force push / hard reset / `git clean -f` / `rm -rf /` / writes outside the root, allows status, commit and `--force-with-lease`
+- [x] AC-P4-12 — same story through `human` (host types what the preview said) and through `auto`: identical routing skeletons, and every preview matched the decision the policy actually recorded
 
-**Phase gate:** all 12 green (run via `/forge`) → merge.
+### Verification (2026-10-31)
+
+| Check | Result |
+| --- | --- |
+| `tests/scripts/acceptance/phase-4.test.mjs` | 12/12, zero skipped |
+| Full suite `node --test tests/scripts/*.test.mjs tests/scripts/acceptance/*.test.mjs` | 155 tests — 146 pass / 0 fail / 9 skipped (P5 stubs) |
+| Legacy `forge-driver.test.mjs` | 75/75 |
+| Contract consistency `contract.test.mjs` | 8/8 |
+| Phase 0 / 1 / 2 / 3 acceptance | 8 / 14 / 18 / 11, all pass |
+| Goldens | re-baselined once for `policy` + `auto` on gate actions; `ideal.jsonl` unchanged on the run after |
+| `node scripts/forge-driver.mjs doctor` | `status: ok`, `failures: []`, exit 0 |
+| Guard self-tests | blocks `rm -rf /`, `sudo ls`, `git push --force`, `git reset --hard`, `git clean -fd`, URL→shell, write outside root; allows `git status`, `git commit`, `--force-with-lease` |
+
+Deviations, each with its reason in `docs/changelog/20261031-forge-driver-v2-p4-unattended-config.md`:
+
+- **`coder_user_fix` is a cause, not a gate** (above).
+- **`--policy` is a `start` flag only** — a resumed run cannot be moved from `human` to `auto` by
+  whoever types next.
+- **An ambiguous `start` under `auto` aborts** — the mode gate fires before a run directory exists.
+- **`start` refuses an unhealthy install** using doctor's own list, beyond the AC's `doctor` exit code.
+- **Nightly cost and session id are no longer recorded per story**: a driver-driven story is several
+  agent sessions, and summing them in the runner would be new bookkeeping rather than a port.
+- **The guard fails open on a malformed host payload**; the deny list still applies to well-formed input.
+- **`doctor` is the one verb allowed to exit non-zero without an `error` action**, because a shell needs
+  to branch on install health (R-P4-8).
+- **Not run via `/forge`** — see the run record; the first real dogfood should be an ordinary feature
+  through the merged driver, unattended on a scratch branch.
+
+Run record: `docs/workflow/run-20261031-030045/work-log.md` ·
+Changelog: `docs/changelog/20261031-forge-driver-v2-p4-unattended-config.md`
+
+**Phase gate:** all 12 green → merge. ✅ met 2026-10-31 (manual, harness-gated — not a `/forge` run).
 
 ## P5 — second host + hygiene (vehicle: `/forge` run)
 
@@ -376,13 +413,17 @@ Which phase retires which take-1 fault (F1–F18 from the design doc).
 
 ## Open [VERIFY] questions (from plan)
 
-- [ ] Node floor for the shipped driver (`fs.cpSync`, `--test` discovery, `structuredClone`
-      differ across 18/20/22). Confirm in P0; record in `bootstrap.md`.
+- [x] Node floor — **20**, enforced by `doctor` (`NODE_FLOOR_MAJOR`) and recorded in `bootstrap.md`.
+      It fails loudly at the check instead of failing mid-run in an older runtime.
 - [ ] pi's exact subagent dispatch payload (tool name, `agentScope` placement, who writes the
       log) for the P5 pi template. Record in `docs/pi-agentic-pipeline-guide.md`.
-- [ ] Does `scripts/nightly/report.py` read any summary field P2 renames? Align with `contract.mjs` in P4.
-- [ ] How many send-backs should `auto` allow per gate (one, as `gate.sh` does)? Confirm from
-      first week of nightly usage via `events.jsonl` counts.
+- [x] `report.py` summary fields — settled in P4: it reads handoffs through
+      `scripts/nightly/handoff_json.mjs` (the driver's own parser) and gate decisions from
+      `events.jsonl`, so it no longer depends on any prose section a phase can rename.
+- [x] Auto send-back allowance — **one per gate** (`AUTO_SEND_CAP`), counted in `state.auto_sends` so it
+      survives a crash, unlike the shell log it replaces. Still to confirm from the first week of
+      nightly usage: count `policy: auto` rework lines in `events.jsonl` and check the cap is not the
+      reason stories abort.
 - [ ] Is `docs/workflow/run-20260723-135841/` usable as the `examples/` artifact, or must it be
       re-recorded in P5 (it predates `events.jsonl`)?
 

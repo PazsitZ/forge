@@ -459,10 +459,50 @@ GATES.docs_sync = {
 
 export const GATE_ID = Object.fromEntries(Object.keys(GATES).map((id) => [id, id]));
 
+// ---- gate policy (R-P4-1) -------------------------------------------------
+
+// How a gate gets answered. `human` asks; `auto` decides here. The value is
+// chosen at `start`, written into state, and read back on every resume, so a run
+// cannot change its mind halfway — and never stored anywhere else, because
+// `state.gate` already records which gate the run is at.
+export const POLICY = { HUMAN: 'human', AUTO: 'auto' };
+export const POLICIES = [POLICY.HUMAN, POLICY.AUTO];
+
+// R-P4-3: how many send-backs one gate may get from the auto policy in one run.
+// One is enough to fix a mechanical problem; a second of the same kind is a
+// disagreement, and a disagreement is the human's call.
+export const AUTO_SEND_CAP = 1;
+
+// The option that sends work back at each gate, so the policy can name an action
+// without restating the gate table. A gate absent here has no send-back: auto
+// either takes its default or aborts.
+export const AUTO_SEND_BACK = {
+  [GATE_ID.plan_approval]: OPTION.REVISE,
+  [GATE_ID.review_approval]: OPTION.FIX,
+  [GATE_ID.testwriter_unsure]: OPTION.FIX_ISSUE,
+};
+
+// What the auto policy may answer without a human. Kept as data so
+// `tests/scripts/contract.test.mjs` can compare it with AC-P4-5's abort list:
+// a gate added later that is in neither this table nor the send-back table falls
+// through to the abort branch, which is the safe direction but must be a choice.
+export const AUTO_DEFAULTS = {
+  [AMBIGUITY_GATE.id]: OPTION.ABORT,
+  [GATE_ID.plan_approval]: OPTION.APPROVE,
+  [GATE_ID.review_approval]: OPTION.APPROVE,
+  [GATE_ID.testwriter_unsure]: OPTION.PROCEED_ANYWAY,
+  [GATE_ID.docs_sync]: OPTION.SKIP,
+};
+
+// R-P4-4: the reply shape every policy module returns. `choice` is a gate option
+// label or an ABORT; `reason` is the one-line plain-English justification that
+// goes to the trail and to the human preview.
+export const AUTO_FIELDS = { CHOICE: 'choice', REASON: 'reason', SEND_BACK: 'send_back' };
+
 // DRIVER: R-P3-4 — the verb a call runs under, recorded in every `events.jsonl`
 // line. These are the CLI surface named in commands/forge.md; `resume` is also a
 // MODE because resuming is both the verb you call and the way a run was entered.
-export const VERB = { START: 'start', NEXT: 'next', RESUME: 'resume', STATUS: 'status' };
+export const VERB = { START: 'start', NEXT: 'next', RESUME: 'resume', STATUS: 'status', DOCTOR: 'doctor' };
 
 // DRIVER: R-P3-9 — a trail line that is not an action. `resumed` marks where a
 // resume picked the run up, written before the line for what it answered with.
@@ -501,7 +541,7 @@ export const GATE_FOR_STAGE = {
   [STAGES.DOCS_WRITER]: GATE_ID.docs_sync,
 };
 
-// SC-planner-1. gate.sh's list minus `Hazards`, which `agents/planner.md` requires
+// SC-planner-1. the nightly guard's list minus `Hazards`, which `agents/planner.md` requires
 // ("never leave the section out"), so the agent spec decides: 8 sections.
 export const PLAN_SECTIONS = [
   'Context',
@@ -518,14 +558,14 @@ export const PLAN_SECTIONS = [
 // difference between "no obstacle" and "I did not look" is the whole section.
 export const PLAN_HAZARDS_NONE = 'none';
 
-// SC-planner-5, ported from gate.sh's `grep -qP '^\s*[-*]\s*researcher\s*:'`.
+// SC-planner-5, ported from the nightly guard's `grep -qP '^\s*[-*]\s*researcher\s*:'`.
 export const PLAN_RESEARCHER_DISPATCH = /^\s*[-*]\s*researcher\s*:/;
 
 // SC-planner-4. `[BLOCKING]` warns a human and blocks `sure`; it does not abort
-// the run (R-P2-3 — gate.sh aborts, and it has no human on the line).
+// the run (R-P2-3 — the nightly guard aborted, with no human on the line).
 export const OPEN_QUESTION_TAGS = { BLOCKING: '[BLOCKING]', VERIFY: '[VERIFY]' };
 
-// SC-planner-2. gate.sh counts a row as marked NO with `\bNO\b` in a table row;
+// SC-planner-2. the nightly guard counted a row as marked NO with `\bNO\b` in a table row;
 // the plan template shows the cell as `**NO — add**`, so the match is on the word,
 // case-insensitive, inside a `|`-delimited row.
 export const REACHABILITY_VERDICT = { YES: 'yes', NO: 'no' };
@@ -591,3 +631,73 @@ export const DIGEST_MAX_LINES = 20;
 // The `certainty_override` field value (R-P2-2). A function, so no source file
 // outside this one carries the arrow.
 export const CERTAINTY_OVERRIDE = (from, to) => `${from} -> ${to}`;
+
+
+// ---------------------------------------------------------------------------
+// Install health (R-P4-8)
+// ---------------------------------------------------------------------------
+
+/**
+ * What a healthy install is, checked before a run starts and on `doctor` (F16).
+ *
+ * take 1's worst failures were never the pipeline's fault: a hook pointing at a file the
+ * repository did not contain, an import broken by a partial copy, a skill folder whose
+ * case differed from its own frontmatter. All of them surfaced as the same opaque
+ * behaviour days later, because nothing checked the ground first.
+ */
+export const DOCTOR_CHECKS = {
+  CONFIG: 'config',
+  NODE: 'node',
+  MODULES: 'modules',
+  TEMPLATES: 'templates',
+  AGENTS: 'agents',
+  SKILLS: 'skills',
+  WORKFLOW_DIR: 'workflow_dir',
+  ARTIFACT_PATH: 'artifact_path',
+  HOOK: 'hook',
+};
+
+/** Every module the driver loads. A partial copy is the failure this catches. */
+export const DRIVER_MODULES = [
+  'config',
+  'contract',
+  'doctor',
+  'gates',
+  'handoff',
+  'interpret',
+  'ledger',
+  'log',
+  'machine',
+  'paths',
+  'policy-auto',
+  'policy-human',
+  'render',
+  'run',
+  'state',
+  'util',
+  'validators',
+];
+
+export const DOCTOR_STATUS = { OK: 'ok', FAIL: 'fail' };
+
+/**
+ * The Node floor, documented in README and bootstrap.md. Below it the driver's ESM
+ * resolution and `node --test` usage are unsupported, and the symptom looks like a
+ * pipeline bug rather than a runtime too old to run it.
+ */
+export const NODE_FLOOR_MAJOR = 20;
+
+/**
+ * Placeholders the driver fills when it renders a prompt (R-P4-8: "renders with no
+ * leftover tokens"). Hyphenated names — `{docs-dir}`, `{workflow-dir}` — belong to
+ * install-time substitution and are deliberately not driver placeholders.
+ */
+export const TEMPLATE_PLACEHOLDERS = [
+  'run_dir',
+  'ts',
+  'args',
+  'correction',
+  'escalate_reason',
+  'clarification',
+  'instruction',
+];

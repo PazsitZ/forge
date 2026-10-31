@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """Build the morning report for a nightly forge run.
 
-Everything except the executive summary is derived mechanically from artifacts
-the agents already wrote — the handoff-payload JSON front-matter in each run
-directory, the gate log, and the plan's `## Autopilot decisions` table. Nothing
-in the tables is generated prose, so nothing in them can be hallucinated.
+Everything except the executive summary is derived mechanically from artifacts the
+pipeline already wrote — the handoff payloads in each run directory (read through the
+driver's own parser, `handoff_json.mjs`), the `events.jsonl` decision trail, and the plan.
+Nothing in the tables is generated prose, so nothing in them can be hallucinated.
 
     report.py --date 2026-08-07 --repo /home/pazsitz/repo/Raz-pAI
 
 Writes:
     docs/nightly/reports/<date>.md              the report
     docs/nightly/reports/<date>/<id>.diff.md    per-story diff, linked from it
+
+The handoff fields come from `scripts/nightly/handoff_json.mjs`, which calls
+`scripts/forge/handoff.mjs`. report.py has no handoff regex of its own: the driver accepts
+two shapes and a second parser silently reads one of them as empty, which is how a nightly
+report once showed a stage completing with no fields at all.
+
 """
 
 from __future__ import annotations
@@ -21,6 +27,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ADAPTER = HERE / "handoff_json.mjs"
 
 STAGES = ["planner", "coder", "qa-reviewer", "test-writer", "docs-writer"]
 
@@ -39,18 +48,83 @@ MAX_DIFF_LINES = 4000
 
 # ----------------------------------------------------------------- artifacts --
 
-def read_handoff(path: Path) -> dict:
-    """Parse the JSON front-matter block an agent writes at the top of its log."""
-    if not path.is_file():
+def read_handoffs(run_dir: Path) -> dict:
+    """Every stage handoff in `run_dir`, parsed by the driver's own parser.
+
+    One adapter call per run directory rather than one per stage: the driver knows which
+    stages wrote files, and a subprocess per stage made the report slow enough to notice.
+    A failing adapter is reported as empty, never as a crash — a morning report that
+    cannot render is worse than one missing a column.
+    """
+    try:
+        done = subprocess.run(
+            ["node", str(ADAPTER), str(run_dir)],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"report.py: handoff adapter failed for {run_dir}: {exc}", file=sys.stderr)
         return {}
-    text = path.read_text(encoding="utf-8", errors="replace")
-    match = re.search(r"\{.*?\}\s*\n---", text, re.DOTALL)
-    if not match:
+    if done.returncode != 0 or not done.stdout.strip():
         return {}
     try:
-        return json.loads(match.group(0).rsplit("---", 1)[0].strip())
-    except json.JSONDecodeError:
+        return json.loads(done.stdout)
+    except json.JSONDecodeError as exc:
+        print(f"report.py: handoff adapter returned unreadable JSON for {run_dir}: {exc}",
+              file=sys.stderr)
         return {}
+
+
+def read_events(run_dir: Path) -> list[dict]:
+    """`events.jsonl` — the driver's decision trail, one JSON object per line.
+
+    Malformed lines are skipped. The trail is written by the driver and is append-only;
+    this function reads it and decides nothing.
+    """
+    log = run_dir / "events.jsonl"
+    if not log.is_file():
+        return []
+    events = []
+    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return events
+
+
+def gate_rows(events: list[dict]) -> list[dict]:
+    """One row per gate the trail records: what was asked, how it was answered, by whom.
+
+    `by` separates a person's answer from the unattended policy's — the distinction the
+    morning reader needs, because a policy answer repeats all night and a human answer
+    does not.
+    """
+    rows = []
+    for e in events:
+        if not e.get("gate"):
+            continue
+        policy = e.get("policy") or ""
+        rows.append({
+            "gate": e["gate"],
+            "answer": e.get("answer") or "",
+            "by": "auto" if policy.startswith("auto") else ("human" if e.get("answer") else "—"),
+            "reason": (policy.split(":", 1)[1] if ":" in policy else ""),
+            "override": bool(e.get("override")),
+            "rework": e.get("rework") or "",
+        })
+    return rows
+
+
+def policy_of(events: list[dict]) -> str:
+    """The policy the run was started under, from the first event that says."""
+    for e in events:
+        if e.get("policy"):
+            return str(e["policy"]).split(":", 1)[0]
+    return ""
+
 
 
 def section(text: str, name: str) -> str:
@@ -60,65 +134,40 @@ def section(text: str, name: str) -> str:
     return match.group(1).strip() if match else ""
 
 
-def parse_decisions(plan: Path) -> list[dict]:
-    """Rows of the plan's `## Autopilot decisions` table."""
-    if not plan.is_file():
-        return []
-    body = section(plan.read_text(encoding="utf-8", errors="replace"),
-                   "Autopilot decisions")
-    rows = []
-    for line in body.splitlines():
-        line = line.strip()
-        if not line.startswith("|") or re.match(r"^\|[\s:\-|]+\|$", line):
-            continue
-        cells = [c.strip() for c in line.strip("|").split("|")]
-        if len(cells) < 5 or cells[0].lower() in ("question", ""):
-            continue
-        rows.append({
-            "question": cells[0],
-            "options": cells[1],
-            "chosen": cells[2],
-            "confidence": cells[3].lower(),
-            "source": cells[4],
-        })
-    return rows
-
-
-def parse_gates(run_dir: Path) -> list[tuple[str, str]]:
-    log = run_dir / ".autopilot-gates.log"
-    if not log.is_file():
-        return []
-    out = []
-    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
-        parts = line.split("\t")
-        if len(parts) >= 3:
-            out.append((parts[1], parts[2]))
-    return out
-
-
 def collect(result: dict, repo: Path) -> dict:
     """Enrich a runner result record with everything the run directory knows."""
     run_dir = repo / result["run_dir"] if result.get("run_dir") else None
     result["stages"] = []
     result["handoffs"] = {}
-    result["decisions"] = []
     result["gates"] = []
+    result["policy"] = ""
+    result["overrides"] = []
+    result["defects"] = []
     result["blocking"] = []
     result["docs_pending"] = []
+    result["docs_skipped"] = []
     result["test_result"] = ""
     result["files_touched"] = []
 
     if not run_dir or not run_dir.is_dir():
         return result
 
-    for stage in STAGES:
-        payload = read_handoff(run_dir / f"{stage}.md")
-        if payload:
-            result["stages"].append(stage)
-            result["handoffs"][stage] = payload
+    result["handoffs"] = read_handoffs(run_dir)
+    result["stages"] = [s for s in STAGES if s in result["handoffs"]]
 
-    result["gates"] = parse_gates(run_dir)
-    result["decisions"] = parse_decisions(run_dir / "plan.md")
+    events = read_events(run_dir)
+    result["gates"] = gate_rows(events)
+    result["policy"] = policy_of(events)
+    result["overrides"] = [
+        f'{e.get("gate", "")} → {e.get("answer", "")}' for e in events if e.get("override")
+    ]
+    # A handoff that parsed but broke its field rules: the run continued (the driver
+    # handled it), and the morning reader should still see that it happened.
+    for stage, payload in result["handoffs"].items():
+        for defect in payload.get("_defects", []) or []:
+            result["defects"].append(f"{stage}: {defect}")
+        if payload.get("_error"):
+            result["defects"].append(f"{stage}: {payload['_error']}")
 
     plan = run_dir / "plan.md"
     if plan.is_file():
@@ -135,8 +184,9 @@ def collect(result: dict, repo: Path) -> dict:
     result["files_touched"] = touched if isinstance(touched, list) else []
 
     docs = result["handoffs"].get("docs-writer", {})
-    pending = docs.get("docs_pending", [])
-    result["docs_pending"] = pending if isinstance(pending, list) else []
+    for key, field in (("docs_pending", "docs_pending"), ("docs_skipped", "docs_skipped")):
+        value = docs.get(key, [])
+        result[field] = value if isinstance(value, list) else []
 
     return result
 
@@ -173,50 +223,77 @@ def diff_page(story: dict, results_dir: Path, out_dir: Path) -> str | None:
 
 def summary_table(stories: list[dict], date: str) -> list[str]:
     rows = [
-        "| Story | Branch | Verdict | Stages | Tests | Δ | Low-conf | Time | Cost |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Story | Branch | Verdict | Policy | Stages | Tests | Δ | Gates | Time | Cost |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for s in stories:
         mark = VERDICT_MARK.get(s["verdict"], "?")
-        low = sum(1 for d in s["decisions"] if d["confidence"] == "low")
         cost = f"${s['cost_usd']:.2f}" if isinstance(s.get("cost_usd"), (int, float)) else "—"
         mins = f"{s.get('duration_s', 0) // 60}m"
         delta = (s.get("diffstat") or "—").replace("|", "/").strip()
+        gates = len(s["gates"]) or "—"
         rows.append(
             f"| [{s['id']}](#{s['id']}) | `{s['branch']}` | {mark} {s['verdict']} "
-            f"| {len(s['stages'])}/5 | {s['test_result'] or '—'} | {delta} "
-            f"| {low or '—'} | {mins} | {cost} |"
+            f"| {s.get('policy') or '—'} | {len(s['stages'])}/5 | {s['test_result'] or '—'} "
+            f"| {delta} | {gates} | {mins} | {cost} |"
         )
     return rows
 
 
 def attention_section(stories: list[dict]) -> list[str]:
-    flagged = [
-        (s, d) for s in stories for d in s["decisions"]
-        if d["confidence"] in ("low", "medium")
-    ]
-    if not flagged:
-        total = sum(len(s["decisions"]) for s in stories)
-        if not total:
-            return ["No autopilot decisions were recorded — either the stories "
-                    "left nothing open, or no plan reached the point of writing "
-                    "an `## Autopilot decisions` table. Check the per-story "
-                    "verdicts below before reading that as a clean run."]
-        return [f"All {total} autopilot decision(s) were graded `high` against a "
-                "cited source. Nothing here needs a second opinion."]
+    """What a human should look at first: overrides, policy gaps, contract defects.
 
-    out = [
-        f"{len(flagged)} decision(s) were made without a source that directly "
-        "settles them. These are the night's guesses — check these first.",
-        "",
-        "| Story | Question | Chosen | Conf | Source |",
-        "|---|---|---|---|---|",
-    ]
-    for s, d in sorted(flagged, key=lambda p: p[1]["confidence"]):
-        out.append(
-            f"| {s['id']} | {d['question']} | {d['chosen']} "
-            f"| **{d['confidence']}** | {d['source']} |"
-        )
+    These are the three ways an unattended night goes quietly wrong — the policy stepped
+    around a rule, or an agent handoff was unreadable and the run carried on regardless.
+    """
+    overrides = [(s, o) for s in stories for o in s["overrides"]]
+    defects = [(s, d) for s in stories for d in s["defects"]]
+    skipped_docs = [(s, d) for s in stories for d in s.get("docs_skipped", [])]
+
+    if not overrides and not defects and not skipped_docs:
+        total = sum(len(s["gates"]) for s in stories)
+        if not total:
+            return ["No gate decisions were recorded — either nothing was ever at a gate, "
+                    "or the run directories carry no `events.jsonl`. Check the per-story "
+                    "verdicts below before reading that as a clean run."]
+        return [f"All {total} gate decision(s) came from the run's policy or a recorded "
+                "answer, with no override and no malformed handoff. Nothing here needs a "
+                "second opinion."]
+
+    out = []
+    if overrides:
+        out += [
+            f"{len(overrides)} decision(s) went past a budget or a rule the pipeline would "
+            "otherwise have enforced. Check these first — they are the parts of the night "
+            "that were not machine-gated.",
+            "",
+            "| Story | Gate | Answer |",
+            "|---|---|---|",
+        ]
+        out += [f"| {s['id']} | {g} | `{a}` |" for s, row in overrides
+                for g, a in [row.split(" → ", 1)]]
+        out.append("")
+    if defects:
+        out += [
+            f"{len(defects)} handoff(s) arrived unreadable or outside their contract. The "
+            "run continued — the driver handles that — but the stage's conclusions were "
+            "carried on the narrative, not the fields.",
+            "",
+            "| Story | Defect |",
+            "|---|---|",
+        ]
+        out += [f"| {s['id']} | {d} |" for s, d in defects]
+        out.append("")
+    if skipped_docs:
+        out += [
+            f"{len(skipped_docs)} document(s) were left unsynced by policy. Each one is a "
+            "claim the code and the docs now disagree about.",
+            "",
+            "| Story | Document |",
+            "|---|---|",
+        ]
+        out += [f"| {s['id']} | {d} |" for s, d in skipped_docs]
+        out.append("")
     return out
 
 
@@ -229,6 +306,7 @@ def story_section(s: dict, diff_link: str | None, date: str) -> list[str]:
 
     facts = [
         f"- Stages: {' → '.join(s['stages']) if s['stages'] else 'none completed'}",
+        f"- Policy: {s.get('policy') or 'not recorded'}",
         f"- Tests: {s['test_result'] or 'not run'}",
         f"- Changes: {s.get('diffstat') or 'none'}",
     ]
@@ -241,16 +319,15 @@ def story_section(s: dict, diff_link: str | None, date: str) -> list[str]:
     if s.get("commits"):
         out += ["**Commits**", "", *[f"- `{c}`" for c in s["commits"]], ""]
 
-    if s["decisions"]:
+    if s["gates"]:
         out += [
-            "**Autopilot decisions**", "",
-            "| Question | Options | Chosen | Conf | Source |",
-            "|---|---|---|---|---|",
+            "**Gate decisions**", "",
+            "| Gate | Answer | By | Why |",
+            "|---|---|---|---|",
         ]
         out += [
-            f"| {d['question']} | {d['options']} | {d['chosen']} "
-            f"| {d['confidence']} | {d['source']} |"
-            for d in s["decisions"]
+            f"| {g['gate']} | `{g['answer'] or '—'}` | {g['by']} | {g['reason'] or '—'} |"
+            for g in s["gates"]
         ]
         out.append("")
 
@@ -260,10 +337,6 @@ def story_section(s: dict, diff_link: str | None, date: str) -> list[str]:
     if s["docs_pending"]:
         out += ["**Docs left pending**", "",
                 *[f"- {p}" for p in s["docs_pending"]], ""]
-
-    if s["gates"]:
-        trail = " → ".join(f"{g}:{v}" for g, v in s["gates"])
-        out += [f"**Gate trail** — `{trail}`", ""]
 
     return out
 
@@ -278,8 +351,9 @@ def executive_summary(stories: list[dict], repo: Path, claude_bin: str) -> str:
             "reason": s.get("reason", ""), "stages": s["stages"],
             "tests": s["test_result"], "diffstat": s.get("diffstat", ""),
             "commits": s.get("commits", []),
-            "decisions": s["decisions"], "blocking": s["blocking"],
-            "docs_pending": s["docs_pending"],
+            "blocking": s["blocking"], "defects": s["defects"],
+            "overrides": s["overrides"], "policy": s.get("policy", ""),
+            "docs_pending": s["docs_pending"], "docs_skipped": s["docs_skipped"],
         }
         for s in stories
     ], indent=1)

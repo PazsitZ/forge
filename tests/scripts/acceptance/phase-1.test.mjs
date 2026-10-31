@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { FORM, parseHandoff, validateHandoff } from '../../../scripts/forge/handoff.mjs';
-import { drive, hostCwd, readState, startRun, writeHandoff } from '../fake-host.mjs';
+import { drive, hostCwd, readState, startRun, workflowDirFor, writeHandoff } from '../fake-host.mjs';
 
 function tmpHandoff(name, contents) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p1-'));
@@ -416,11 +416,11 @@ function p1_mode_detection_fs() {
   assert.equal(readState(fromArtifacts).current_stage, 'planner');
 
   const live = startRun(cwd2, 'build a widget');
-  const before = fs.readdirSync(path.join(cwd2, '{workflow-dir}')).length;
+  const before = fs.readdirSync(workflowDirFor(cwd2)).length;
   const reEmitted = drive('start', { args: live.runDir, cwd: cwd2 });
   assert.equal(reEmitted.json.action, 'invoke_agent');
   assert.equal(reEmitted.json.ts, live.ts, 'the existing run is continued, not replaced');
-  assert.equal(fs.readdirSync(path.join(cwd2, '{workflow-dir}')).length, before, 'no second run directory');
+  assert.equal(fs.readdirSync(workflowDirFor(cwd2)).length, before, 'no second run directory');
 
   // A path that does not exist → a question, and nothing created.
   const cwd3 = hostCwd();
@@ -428,7 +428,7 @@ function p1_mode_detection_fs() {
   assert.equal(bogus.status, 0);
   assert.equal(bogus.json.action, 'ask_user');
   assert.equal(bogus.json.gate, 'mode_ambiguous');
-  assert.equal(fs.existsSync(path.join(cwd3, '{workflow-dir}')), false, 'no run directory for an undecided input');
+  assert.equal(fs.existsSync(workflowDirFor(cwd3)), false, 'no run directory for an undecided input');
 
   // Answering with the same start command: Abort stops, Treat as an idea runs.
   const abort = drive('start', { args: '/no/such/thing.md', cwd: cwd3, stdin: 'Abort' });

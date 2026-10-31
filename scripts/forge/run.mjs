@@ -25,10 +25,14 @@ import {
   AWAITING,
   AWAITING_LABEL,
   CLI_COMMAND,
+  DOCTOR_CHECKS,
+  DOCTOR_STATUS,
   GATES,
   HANDOFF_FILE,
   MODE,
   OPTION,
+  POLICY,
+  POLICIES,
   RESUME_SCAN_ORDER,
   RUN_FILES,
   RUN_STATUS,
@@ -39,12 +43,14 @@ import {
   TRAIL_EVENT,
   TEMPLATES,
 } from './contract.mjs';
-import { WORKFLOW_DIR } from './paths.mjs';
+import { ConfigError, resolveConfig } from './config.mjs';
+import { installProblems, runChecks } from './doctor.mjs';
 import { loadStateOrRefusal, saveState, seedState, statePath } from './state.mjs';
 import { ledgerSnapshot } from './ledger.mjs';
 import { appendEvent, readEvents, trace, verb } from './log.mjs';
 import { fingerprint, parseHandoff, validateHandoff } from './handoff.mjs';
 import { answer } from './interpret.mjs';
+import { resolve as autoResolve } from './policy-auto.mjs';
 import {
   GATE_HANDLERS,
   acceptHandoff,
@@ -66,11 +72,14 @@ import { errorAction, nowIso, nowTs, stripTrailingSlash } from './util.mjs';
 // typo in a path into a full planner run against a nonexistent spec, and could
 // not tell a real directory from a task that happened to contain a slash.
 // Nothing here creates a directory: an ambiguous argument costs one question.
-function detectMode(raw) {
+function detectMode(raw, root = process.cwd()) {
   const p = stripTrailingSlash(String(raw));
-  if (isDir(p)) return MODE.RESUME;
-  if (p.endsWith('.md') && isFile(p)) return MODE.DOC_FIRST;
-  if (isFile(p) || looksLikePath(p)) return 'ambiguous';
+  // Relative names are relative to the project the run works in, which `--root` moves
+  // (R-P4-7). An absolute name means itself either way.
+  const target = path.isAbsolute(p) ? p : path.resolve(root, p);
+  if (isDir(target)) return MODE.RESUME;
+  if (p.endsWith('.md') && isFile(target)) return MODE.DOC_FIRST;
+  if (isFile(target) || looksLikePath(p)) return 'ambiguous';
   return MODE.IDEA_FIRST;
 }
 
@@ -96,10 +105,69 @@ function looksLikePath(p) {
   return p.includes('/') || p.includes('\\') || p.startsWith('.');
 }
 
-function startImpl(argsRaw, answerText) {
+/**
+ * Resolve the install, or return the action that names what is wrong with it.
+ *
+ * Resolution happens before anything is created. A half-substituted config (a leftover
+ * `{workflow-dir}`) or a half-copied install used to produce a directory nobody chose and
+ * a run that failed days later; now it produces one line naming the key (H7, R-P4-7).
+ */
+function configOrError(options) {
+  try {
+    return { config: resolveConfig({ root: options.root }), problem: null };
+  } catch (err) {
+    if (err instanceof ConfigError) return { config: null, problem: err.message, key: err.key };
+    throw err;
+  }
+}
+
+/**
+ * `doctor` — the install health report (R-P4-8).
+ *
+ * A config failure is a check result here rather than a crash: the verb exists to say
+ * what is wrong, including when what is wrong is the config.
+ */
+function doctorImpl(options = {}) {
+  const { config, problem, key } = configOrError(options);
+  if (!config) {
+    return {
+      action: ACTIONS.DOCTOR,
+      status: DOCTOR_STATUS.FAIL,
+      checks: [{ name: DOCTOR_CHECKS.CONFIG, ok: false, detail: problem }],
+      failures: [problem],
+      key: key ?? null,
+    };
+  }
+  return runChecks(config);
+}
+
+/**
+ * `start` is the only verb that reads `--policy` (R-P4-1). The value is written into
+ * state and every later call reads it back, so the flag on `next` cannot change how
+ * an existing run answers its gates.
+ */
+function startImpl(argsRaw, answerText, options = {}) {
   if (argsRaw === undefined) return errorAction('start requires --args "<value>"');
 
-  const mode = detectMode(argsRaw);
+  const { config, problem } = configOrError(options);
+  if (!config) return errorAction(problem);
+  // AC-P4-9: the same checks `doctor` prints, with the same consequence — nothing is
+  // created. A pipeline started against a broken install reports something worse, later,
+  // and in a place nobody is looking.
+  const unhealthy = installProblems(config);
+  if (unhealthy) {
+    return errorAction(
+      `this install is not ready to run a pipeline: ${unhealthy.join('; ')}\n` +
+        'Nothing was created. Run the `doctor` verb for the full list.',
+    );
+  }
+
+  const policy = options.policy === undefined || options.policy === true ? POLICY.HUMAN : String(options.policy);
+  if (!POLICIES.includes(policy)) {
+    return errorAction(`--policy must be one of ${POLICIES.map((p) => `"${p}"`).join(', ')}; got "${policy}"`);
+  }
+
+  const mode = detectMode(argsRaw, config.root);
   // Internal call, not the exported verb: a `start` that turns into a resume is
   // still a call the host made with the verb `start`, and the trail should say so.
   if (mode === MODE.RESUME) return resumeImpl(argsRaw);
@@ -108,6 +176,17 @@ function startImpl(argsRaw, answerText) {
     // No run directory exists yet, so there is no state to store a gate in and
     // `next` has nothing to point at. The host answers by re-running the same
     // `start` with the choice on stdin; `note` says so.
+    //
+    // R-P4-2: unattended, there is nobody to answer, and the two candidates differ
+    // in kind — resuming a run versus planning an idea. The policy aborts; guessing
+    // would either continue a run nobody meant to continue or start a new one.
+    if (policy === POLICY.AUTO) {
+      const decided = autoResolve({ id: AMBIGUITY_GATE.id, args: argsRaw });
+      return {
+        action: ACTIONS.ABORT,
+        reason: `${AMBIGUITY_GATE.id}: ${decided.reason}. Re-run \`start\` with an existing run directory or an existing \`.md\` document.`,
+      };
+    }
     const picked = answer(answerText || '', AMBIGUITY_GATE.options, null);
     if (picked.matched === OPTION.ABORT) {
       return { action: ACTIONS.ABORT, reason: `pipeline not started: "${argsRaw}" is not an existing run directory or document, and the user chose to abort.` };
@@ -133,10 +212,13 @@ function startImpl(argsRaw, answerText) {
   const settled = mode === 'ambiguous' ? MODE.IDEA_FIRST : mode;
 
   const ts = nowTs();
-  const runDir = `${WORKFLOW_DIR}/run-${ts}`;
+  const runDir = path.join(config.values.workflowDir, `run-${ts}`);
   fs.mkdirSync(runDir, { recursive: true });
 
-  const state = seedState(ts, runDir, settled, argsRaw, STAGES.PLANNER, HANDOFF_FILE[STAGES.PLANNER]);
+  const state = seedState(ts, runDir, settled, argsRaw, STAGES.PLANNER, HANDOFF_FILE[STAGES.PLANNER], policy);
+  // The rework ceiling is config, but a run keeps the number it started with: changing
+  // `maxRework` halfway through a run must not move a cap gate under someone mid-loop.
+  state.max_rework = config.values.maxRework;
   const templateName = settled === MODE.DOC_FIRST ? TEMPLATES.PLANNER_DOC_FIRST : TEMPLATES.PLANNER_IDEA_FIRST;
   trace({ run_dir: runDir, mode: settled, stage: STAGES.PLANNER, template: templateName });
   const action = invokeAgent(state, STAGES.PLANNER, templateName, {});
@@ -346,6 +428,7 @@ function statusImpl(runDirRaw) {
       // ^ the words a human reads, mapped from `awaiting` in state (R-P3-7).
       gate: null,
       ledger: null,
+      policy: null,
       last_action: null,
       last_defect: null,
       artifacts,
@@ -364,6 +447,11 @@ function statusImpl(runDirRaw) {
     awaiting: AWAITING_LABEL[state.awaiting ?? null] ?? AWAITING_LABEL[null],
     gate: gateReport(state, runDir),
     ledger: ledgerSnapshot(state),
+    // R-P4-1: which policy answers this run, so a morning reader can tell a gate the
+    // rule skipped from a gate a person answered. `send_backs` shows how much looping
+    // the policy spent, which is the number R-P4-3 caps.
+    policy: state.policy ?? POLICY.HUMAN,
+    send_backs: state.auto_sends && Object.keys(state.auto_sends).length ? state.auto_sends : null,
     last_action: lastAction(state, events.events),
     last_defect: lastDefect(state),
     artifacts,
@@ -443,6 +531,7 @@ function presentRunFiles(runDir) {
 // attached to the action it returns, and so to the event line written for it
 // (R-P3-4).
 export const doStart = verb(VERB.START, startImpl);
+export const doDoctor = verb(VERB.DOCTOR, doctorImpl);
 export const doNext = verb(VERB.NEXT, nextImpl);
 export const doResume = verb(VERB.RESUME, resumeImpl);
 export const doStatus = verb(VERB.STATUS, statusImpl);

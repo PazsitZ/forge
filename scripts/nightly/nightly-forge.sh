@@ -10,8 +10,13 @@
 #   nightly-forge.sh --dry-run            everything except the claude call
 #   MAX_STORIES=1 nightly-forge.sh        stop after the first story
 #
+# The orchestrator is the driver, not a model. Each story runs
+# `forge-driver.mjs start --policy auto`; this script does only what the JSON it prints
+# asks — run the agent, hand the result back, repeat. Nothing here routes, and nothing
+# here answers a gate.
+#
 # Env: MAX_STORIES, STORY_TIMEOUT, NIGHTLY_BUDGET_SECONDS, WORKTREE_BASE,
-#      CLAUDE_BIN, SKIP_REPORT.
+#      CLAUDE_BIN, NODE_BIN, MAX_TURNS, SKIP_REPORT.
 
 set -euo pipefail
 
@@ -24,6 +29,8 @@ WORKTREE_BASE="${WORKTREE_BASE:-$(dirname "$REPO_ROOT")/.raz-nightly}"
 LOCK_FILE="${LOCK_FILE:-/tmp/raz-nightly.lock}"
 
 CLAUDE_BIN="${CLAUDE_BIN:-claude}"
+NODE_BIN="${NODE_BIN:-node}"
+MAX_TURNS="${MAX_TURNS:-40}"                       # driver round-trips allowed per story
 MAX_STORIES="${MAX_STORIES:-0}"                       # 0 = unlimited
 STORY_TIMEOUT="${STORY_TIMEOUT:-25m}"
 NIGHTLY_BUDGET_SECONDS="${NIGHTLY_BUDGET_SECONDS:-21600}"   # 6h
@@ -55,7 +62,6 @@ export TOOL_GUARD_MODE="${TOOL_GUARD_MODE:-enforce}"
 # this list is the difference between a finished story and a wasted one.
 ALLOWED_TOOLS=(
     Read Write Edit Glob Grep Task Skill TodoWrite
-    "Bash(bash scripts/nightly/gate.sh:*)"
     "Bash(git:*)"
     "Bash(.venv/bin/pytest:*)"
     "Bash(python3:*)"
@@ -88,18 +94,28 @@ done
 
 command -v git >/dev/null   || die "git not found"
 [[ -d "$NIGHTLY_DIR" ]]     || die "$NIGHTLY_DIR does not exist"
-[[ -x "$SCRIPT_DIR/gate.sh" ]] || die "gate.sh is not executable"
 
 if (( ! DRY_RUN )); then
     command -v "$CLAUDE_BIN" >/dev/null \
         || die "claude CLI not found (looked for '$CLAUDE_BIN'; set CLAUDE_BIN)"
 fi
 
-# gate.sh is invoked by the autopilot from inside the worktree, by relative
-# path. A worktree only ever contains committed files, so an uncommitted
-# scripts/nightly/ means every story fails at its first gate.
-git -C "$REPO_ROOT" ls-files --error-unmatch scripts/nightly/gate.sh >/dev/null 2>&1 \
-    || die "scripts/nightly/gate.sh is not committed — worktrees would not have it. Commit scripts/nightly/ first."
+# Preflight the install the way the driver preflights a run, because the failure this
+# catches is a worktree holding half a pipeline: a module added on another branch, a
+# config that never got committed, a template left out of the copy. A worktree only ever
+# contains committed files, so anything uncommitted here fails every story at its first
+# gate — which is exactly how the gate script this replaced used to fail them.
+for tracked in scripts/forge-driver.mjs scripts/forge.json hooks/tool_guard.py; do
+    git -C "$REPO_ROOT" ls-files --error-unmatch "$tracked" >/dev/null 2>&1 \
+        || die "$tracked is not committed — worktrees would not have it. Commit it first."
+done
+command -v "$NODE_BIN" >/dev/null || die "node ('$NODE_BIN') not found — the driver is the orchestrator"
+if (( ! DRY_RUN )); then
+    if ! "$NODE_BIN" "$REPO_ROOT/scripts/forge-driver.mjs" doctor >/dev/null 2>&1; then
+        "$NODE_BIN" "$REPO_ROOT/scripts/forge-driver.mjs" doctor || true
+        die "this install does not pass 'forge-driver.mjs doctor' — fix it before queueing stories"
+    fi
+fi
 
 exec 9>"$LOCK_FILE"
 flock -n 9 || die "another nightly run holds $LOCK_FILE — exiting"
@@ -166,45 +182,30 @@ run_story() {
     cp "$story_file" "$worktree/$story_rel"
 
     if (( DRY_RUN )); then
-        log "   [dry-run] would run: $CLAUDE_BIN -p \"/forge-legacy-autopilot $story_rel\""
+        log "   [dry-run] would run: node scripts/forge-driver.mjs start --args $story_rel --policy auto"
         verdict="dry-run"
     else
-        local out_json="$RESULTS_DIR/$story_id.claude.json"
-        local err_log="$RESULTS_DIR/$story_id.stderr.log"
+        local err_log="$RESULTS_DIR/$story_id.pipeline.log"
         set +e
-        ( cd "$worktree" && timeout --signal=TERM --kill-after=60s "$STORY_TIMEOUT" \
-            "$CLAUDE_BIN" -p "/forge-legacy-autopilot $story_rel" \
-                --permission-mode dontAsk \
-                --allowedTools "${ALLOWED_TOOLS[@]}" \
-                --settings "$SCRIPT_DIR/nightly-settings.json" \
-                --output-format json ) > "$out_json" 2> "$err_log"
+        run_pipeline "$worktree" "$story_rel" "$err_log"
         exit_code=$?
         set -e
 
-        if (( exit_code == 124 || exit_code == 137 )); then
-            verdict="timed-out"; reason="exceeded STORY_TIMEOUT=$STORY_TIMEOUT"
-        elif (( exit_code != 0 )); then
-            verdict="failed"; reason="claude exited $exit_code: $(tail -c 400 "$err_log" | tr '\n' ' ')"
-        else
-            verdict="complete"
-        fi
-
-        if [[ -s "$out_json" ]]; then
-            cost=$(python3 -c '
-import json,sys
-try:
-    d = json.load(open(sys.argv[1]))
-except Exception:
-    print("null"); raise SystemExit
-print(json.dumps(d.get("total_cost_usd")))' "$out_json" 2>/dev/null || echo null)
-            session=$(python3 -c '
-import json,sys
-try:
-    print(json.load(open(sys.argv[1])).get("session_id",""))
-except Exception:
-    print("")' "$out_json" 2>/dev/null || echo "")
-        fi
+        # The driver's exit status is the verdict: 0 reached `done`, 1 aborted or
+        # errored, 2 met a gate the policy would not answer. The last one is a gap in
+        # the policy table, not a model failure, and names the gate in its own line.
+        case "$exit_code" in
+            0)       verdict="complete" ;;
+            2)       verdict="failed"; reason="a gate reached the run under --policy auto, which refuses to answer gates — events.jsonl names it" ;;
+            124|137) verdict="timed-out"; reason="exceeded STORY_TIMEOUT=$STORY_TIMEOUT" ;;
+            *)       verdict="failed"; reason="pipeline exited $exit_code: $(tail -c 400 "$err_log" | tr '\n' ' ')" ;;
+        esac
     fi
+
+    # Cost is no longer reported per story. It used to come from the single `claude -p`
+    # envelope; a story is now several sessions, and summing their costs would mean
+    # parsing each one here, which is bookkeeping this script should not own. The session
+    # ids are in the pipeline log if a cost question comes up.
 
     # Run artifacts live in the worktree under docs/workflow/, which is
     # gitignored — they would die with the worktree. Move them into the main
@@ -282,6 +283,101 @@ rec["commits"] = [c for c in (rec["commits"] or "").splitlines() if c.strip()]
 with open(f"{results_dir}/{rec['id']}.json", "w", encoding="utf-8") as fh:
     json.dump(rec, fh, indent=2)
 PY
+}
+
+# ------------------------------------------------------------ the thin executor --
+#
+# Everything the old wrapper delegated to a model — decide the stage, count the
+# round-trips, resolve the gates, notice it was stuck — lives in the driver now. What is
+# left is a loop with no opinion: ask for the next step, perform it, hand the result back.
+#
+# Exit codes: 0 done · 1 aborted, errored or out of budget · 2 a gate appeared that the
+# policy would not answer, which is a gap in the policy table and a bug worth filing.
+
+# One field out of a JSON object on stdin — python3, because the runner host does not
+# guarantee jq.
+jfield() {
+    python3 -c '
+import json, sys
+try:
+    value = json.load(sys.stdin).get(sys.argv[1])
+except Exception:
+    value = None
+if isinstance(value, (dict, list)):
+    print(json.dumps(value))
+elif value is None:
+    print("")
+else:
+    print(value)' "$1"
+}
+
+run_pipeline() {
+    local worktree="$1" story_rel="$2" err_log="$3"
+    local driver="$worktree/scripts/forge-driver.mjs"
+    local out action agent prompt waits=0 turns=0
+
+    : > "$err_log"
+    out=$(cd "$worktree" && "$NODE_BIN" "$driver" start --args "$story_rel" --policy auto 2>>"$err_log")
+    if [[ -z "$out" ]]; then
+        log "   the driver printed nothing for start — see $err_log"
+        return 1
+    fi
+
+    while (( turns < MAX_TURNS )); do
+        turns=$(( turns + 1 ))
+        action=$(printf '%s' "$out" | jfield action)
+
+        case "$action" in
+            invoke_agent)
+                agent=$(printf '%s' "$out" | jfield agent)
+                prompt=$(printf '%s' "$out" | jfield task_prompt)
+                log "   [$turns] $agent"
+                ( cd "$worktree" && timeout --signal=TERM --kill-after=60s "$STORY_TIMEOUT" \
+                    "$CLAUDE_BIN" -p "$prompt" \
+                        --permission-mode dontAsk \
+                        --allowedTools "${ALLOWED_TOOLS[@]}" \
+                        --settings "$SCRIPT_DIR/nightly-settings.json" \
+                        --output-format json ) >> "$err_log" 2>&1
+                # An agent that crashed still left something in the run directory, and
+                # the driver is what decides what a missing or broken handoff means.
+                # Pre-empting that judgement here would be pipeline logic.
+                out=$(cd "$worktree" && "$NODE_BIN" "$driver" next 2>>"$err_log")
+                ;;
+            ask_user)
+                log "   UNANSWERED GATE $(printf '%s' "$out" | jfield gate): the policy has no rule for it, and inventing one here is the thing this rewrite removed"
+                return 2
+                ;;
+            wait)
+                waits=$(( waits + 1 ))
+                if (( waits > 2 )); then
+                    log "   still waiting after $waits attempts — giving up the story"
+                    return 1
+                fi
+                log "   $(printf '%s' "$out" | jfield note) (attempt $waits)"
+                sleep 5
+                out=$(cd "$worktree" && "$NODE_BIN" "$driver" next 2>>"$err_log")
+                ;;
+            done)
+                log "   done in $turns step(s)"
+                return 0
+                ;;
+            abort)
+                log "   aborted: $(printf '%s' "$out" | jfield reason)"
+                return 1
+                ;;
+            error)
+                log "   error: $(printf '%s' "$out" | jfield error)"
+                return 1
+                ;;
+            *)
+                log "   unreadable action from the driver: ${out:0:200}"
+                return 1
+                ;;
+        esac
+    done
+
+    log "   exceeded MAX_TURNS=$MAX_TURNS without finishing"
+    return 1
 }
 
 # ------------------------------------------------------------------- driver --

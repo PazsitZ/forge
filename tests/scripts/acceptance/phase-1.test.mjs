@@ -306,6 +306,39 @@ function p1_free_text_gate() {
   assert.match(feedback.json.interpretation, /Revise/);
 }
 
+/**
+ * A refusal that happens to contain an approval word must not approve (OPEN-2).
+ *
+ * Every string here matched Approve once: "ok" inside "not ok" and inside
+ * "br-ok-en", "proceed" inside "do not proceed", and "one" as the first option —
+ * which at this gate is Approve. Each now takes the gate's rework branch with the
+ * text kept verbatim, so the worst reading costs a planner round rather than
+ * sending an unapproved plan to the coder.
+ */
+function p1_negation_never_approves() {
+  const refusals = ['not ok', 'do not proceed', 'the build is broken', 'one more time'];
+  for (const reply of refusals) {
+    const run = atPlanGate();
+    const r = drive('next', { run: run.runDir, cwd: run.cwd, stdin: reply });
+    assert.equal(r.status, 0, `"${reply}" is answered, not an error`);
+    assert.equal(r.json.action, 'invoke_agent');
+    assert.equal(r.json.agent, 'planner', `"${reply}" must never resolve to Approve`);
+    assert.ok(
+      r.json.task_prompt.includes(reply),
+      `"${reply}" reaches the planner verbatim, got: ${r.json.task_prompt}`,
+    );
+    assert.match(r.json.interpretation, /matched no option label/, 'the judgment call is reported');
+  }
+
+  // The guard is a veto on refusal cues, not on plain language: praise still works,
+  // so a user who approves with words is not sent into a rework round.
+  for (const praise of ['ok', 'looks good', 'lgtm', 'good to go']) {
+    const run = atPlanGate();
+    const r = drive('next', { run: run.runDir, cwd: run.cwd, stdin: praise });
+    assert.equal(r.json.agent, 'coder', `"${praise}" still approves`);
+  }
+}
+
 function p1_ordinal_and_prefix() {
   // "2" is the second option of plan_approval → Revise.
   const ordinal = atPlanGate();
@@ -501,6 +534,7 @@ const LAND = [
   ['AC-P1-6', 'p1_double_next', p1_double_next],
   ['AC-P1-7', 'p1_protocol_slip', p1_protocol_slip],
   ['AC-P1-8', 'p1_free_text_gate', p1_free_text_gate],
+  ['AC-P1-8', 'p1_negation_never_approves', p1_negation_never_approves],
   ['AC-P1-9', 'p1_ordinal_and_prefix', p1_ordinal_and_prefix],
   ['AC-P1-10', 'p1_stdin_verbatim', p1_stdin_verbatim],
   ['AC-P1-11', 'p1_retry_cap', p1_retry_cap],

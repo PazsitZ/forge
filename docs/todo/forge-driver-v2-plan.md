@@ -324,21 +324,30 @@ Ordered at phase level; each phase doc holds its own ordered steps with exact pa
 
 - **[BLOCKING]** none — every fork is settled by the design document or the interview
   recorded alongside it.
-- **[VERIFY]** Node floor for the shipped driver: `fs.cpSync`, `--test` directory discovery
-  and `structuredClone` behave differently across 18/20/22. Confirm during P0 while the
-  suite is being renamed and record the floor in `bootstrap.md`.
-- **[VERIFY]** pi's exact subagent dispatch payload for project-level agents (tool name,
-  `agentScope` field placement, whether the agent writes its own log file) when the pi
-  template is written in P5. Record the answer in `docs/pi-agentic-pipeline-guide.md`.
-- **[VERIFY]** Whether `scripts/nightly/report.py` reads any summary field P2 renames — it
-  parses stage handoffs and `plan.md` decisions; confirm during P4 and align it with
-  `contract.mjs`.
-- **[VERIFY]** How many send-backs the `auto` policy should allow per gate (one, as
-  `gate.sh` does today). Confirm from the first week of nightly usage after P4, using
-  `events.jsonl` counts rather than impressions.
-- **[VERIFY]** Whether the committed run `docs/workflow/run-20260723-135841/` is usable as
-  the `examples/` artifact or must be re-recorded in P5 — it predates `events.jsonl`, so
-  confirm and re-record if the example is meant to show the new trail.
+- **[RESOLVED]** Node floor: **20**, recorded in `bootstrap.md` and enforced by
+  `contract.mjs` `NODE_FLOOR_MAJOR` with a `doctor` check against the running interpreter.
+  Measured here: driver and all scenarios pass on 20.19.2 and 22.23.2. Caveat on the command,
+  not the driver — `node --test "tests/scripts/**/*.test.mjs"` needs Node 22's own glob
+  expansion; on 20 the quoted pattern reaches `--test` literally and the run dies with
+  `Could not find …`. Use the `find` form or an unquoted pattern there.
+- **[RESOLVED]** pi's subagent dispatch payload: recorded in `docs/pi-agentic-pipeline-guide.md:75`
+  — the example extension's `subagent` tool, `agentScope: "both"` so project agents win, `cwd`
+  passed when the session directory differs, and the task prompt forwarded verbatim. The subagent
+  writes its own handoff log; the executor never writes it for it (`scripts/prompts/executors/claude.md:87`,
+  same rule in `pi.md`).
+- **[RESOLVED]** `scripts/nightly/report.py` is aligned with `contract.mjs`: it reads handoffs
+  through the driver's own adapter (`handoff_json.mjs`) and the `events.jsonl` trail
+  (`report.py:78`), so a renamed field surfaces as a parse failure rather than a silent blank.
+- **[POST-MERGE]** How many send-backs the `auto` policy should allow per gate (one today). Needs
+  a week of real nights: in each run's `events.jsonl`, count the events carrying a `gate` field
+  (`verb: "next"`, `action: "invoke_agent"`) whose `answer` is not an exact option label — the
+  `interpretation` text says so — split by `gate` and by `policy`. That is the send-back ledger.
+  Decide against it before touching `AUTO_SEND_CAP` (`contract.mjs:486`, one today) or `maxRework`;
+  impressions do not count.
+- **[RESOLVED]** The pre-`events.jsonl` run was **not** reused: the shipped example is the
+  re-recorded pi run at `examples/workflow/run-20261031-125958/`, which carries a real decision
+  trail. `docs/workflow/run-20260723-135841/` stays out of `examples/` for exactly the reason the
+  phase gave — an example predating the trail teaches the wrong shape.
 
 ## Related docs
 

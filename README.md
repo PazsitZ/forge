@@ -389,6 +389,14 @@ shell, with a reason the model reads and can route around. Install it wherever
 `scripts/nightly/nightly-settings.json` says; without it, an overnight run will do whatever it is
 asked to.
 
+One honest limit on host neutrality: the **driver and the two executor templates are host-neutral**
+(Claude Code and pi, checked by `p5_*`), but the **nightly harness is Claude-only today**.
+`scripts/nightly/nightly-forge.sh` names `CLAUDE_BIN` and passes Claude's flags
+(`--output-format json`, `--permission-mode dontAsk`), so an overnight batch runs one vendor's CLI.
+The check that keeps host flags out of `*.md` and `*.mjs` does not cover `*.sh`. Making the
+unattended runner take any host is tracked as the `FORGE_HOST_CMD` port in
+`docs/todo/forge-driver-v2-fix-options.md`.
+
 ---
 
 ## Configuration

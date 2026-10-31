@@ -101,6 +101,23 @@ class Host {
  * answer or handoff that asks for it. `spent` is one below the cap, so the ask
  * below is the round that runs out.
  */
+const TEST_ONLY_FINDINGS = `# review findings
+
+## summary
+
+overall: issues-found
+files-reviewed: 1
+
+## per-file
+
+### tests/test_widget.py
+
+- status: issues
+- needs-deeper-look: none
+- **issues**:
+  - tests/test_widget.py:12 asserts the flag name before the rename
+`;
+
 const CAP_SETUPS = {
   [REWORK_CAUSE.PLANNER_REVISE]: {
     answer: 'Revise: tighten the scope',
@@ -141,12 +158,23 @@ const CAP_SETUPS = {
     },
     state: { current_stage: STAGES.TEST_WRITER, awaiting: 'agent_handoff', expected_handoff: 'test-writer.md' },
   },
+  // D3: the review named only test files, so the send-back belongs to the test-writer.
+  // The cause still has to run out at the same gate as every other loop.
+  [REWORK_CAUSE.TESTWRITER_REVIEW_FIX]: {
+    artifact: [RUN_FILES.REVIEW_FINDINGS, TEST_ONLY_FINDINGS],
+    handoff: {
+      stage: STAGES.QA_REVIEWER,
+      payload: { status: 'escalate', escalate_to: STAGES.CODER, escalate_reason: 'the suite asserts a flag name nobody ships', certainty: 'sure' },
+    },
+    state: { current_stage: STAGES.QA_REVIEWER, awaiting: 'agent_handoff', expected_handoff: 'qa-reviewer.md' },
+  },
 };
 
 /** Put a fresh run one round before the end of `cause`'s budget. */
 function positionAtCap(host, cause) {
   const setup = CAP_SETUPS[cause];
   assert.ok(setup, `no setup for cause "${cause}" — every cause must be reachable in a test`);
+  if (setup.artifact) host.artifact(...setup.artifact);
   host.edit((state) => {
     Object.assign(state, setup.state);
     state.gate_view = null;

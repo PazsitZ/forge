@@ -146,10 +146,12 @@ unattended work; dying mid-run is the failure we are fixing.
 **approach:** On every `invoke_agent` the driver records, in `.forge-state.json`, the
 stage, the timestamp, and a fingerprint (size + content hash) of the target handoff file
 if it already exists. A handoff is only accepted when its fingerprint differs from the
-recorded one. Parsing is strict about placement and tolerant about content: the fenced
-`json` block is read from the top of the file up to the `---` divider when that shape is
-present, falling back to a leading YAML front-matter block, then to the first fenced
-block; the `agent` field must match the expected stage; required fields and enums are
+recorded one. Parsing is strict about placement and tolerant about content, in this order
+(`handoff.mjs`): a leading **bare JSON object** outside any fence, then a fenced `json` block
+inside the region above the `---` divider (the shape master's templates show), then a fenced
+block anywhere — deprecated, and the caller logs the form it settled for. There is **no YAML
+front-matter path**: no agent writes one, and a second accepted shape is a second way to be
+ambiguous. the `agent` field must match the expected stage; required fields and enums are
 checked against `contract.mjs` (`test_result` normalises `passed`/`FAILED`, missing
 `certainty` is `unsure`, not `sure`). Rejections are recorded verbatim in the event log
 (D8) and fed into the re-invoke prompt (D3).
@@ -273,7 +275,9 @@ final gate noisy.
 
 **approach:** `.forge-state.json` gains `version: 2` and a ledger keyed by cause —
 `planner_revise`, `planner_escalation`, `coder_clarify`, `coder_review_fix`,
-`coder_user_fix`, `coder_test_fix` — each capped at 3 reworks, each reported by name.
+`coder_user_fix`, `coder_test_fix`, `testwriter_review_fix` — each capped at 3 reworks, each reported
+by name. The last of the seven exists because a finding that names only test files cannot be worked by
+the coder, whose definition bars it from `tests/`; the driver routes on the paths the findings name.
 The cap gate says which budget ran out and what it was being used for, and the ledger
 delta is written to the log. Alongside it, the run directory gets `events.jsonl`: one
 line per driver decision — verb, action emitted, agent, template, validator results,
@@ -373,6 +377,13 @@ and pipes the answer back, and dispatches subagents with `agentScope: "both"` so
 project-level agents win. The payload's `present_first` / `digest` / `options` /
 `free_text` fields are identical in both. The CoPilot surface keeps the same
 `commands/forge.md` and is validated later.
+
+**scope note:** neutrality is a property of the driver payload and the executor templates, and the
+check says so — it greps `*.md` and `*.mjs` for host flags. The **nightly harness is Claude-only
+today**: `scripts/nightly/nightly-forge.sh` names `CLAUDE_BIN` and passes `--output-format json` and
+`--permission-mode dontAsk`. That is a known gap, not a violation of this decision; closing it is the
+`FORGE_HOST_CMD` port in `docs/todo/forge-driver-v2-fix-options.md`. Do not describe the nightly as
+host-neutral until it is.
 
 **rationale:** pi is where forge actually runs today — `docs/pi-agentic-pipeline-guide.md`
 documents the full port of the *prose* pipeline and explicitly excludes the driver.
@@ -568,17 +579,21 @@ throwaway work.
 
 ## Open questions
 
-- **[VERIFY]** Whether the GitHub Copilot CLI/IDE host can run `node` via its Bash tool.
-  This decides whether the CoPilot port is a payload exercise or requires a different
-  execution model. The later phase's first task; confirm during the CoPilot work and flag
-  what is found.
-- **[VERIFY]** pi's exact subagent dispatch payload for project-level agents (tool name,
-  `agentScope: "both"` field placement, handoff file write semantics) when the pi template
-  is written. Confirm against the installed pi version and record the result in
-  `docs/pi-agentic-pipeline-guide.md`.
-- **[VERIFY]** How many real runs the auto policy needs before its send-back budget (one
-  per gate) is the right number rather than zero or two. Confirm from the first week of
-  nightly usage after the port, with the numbers taken from `events.jsonl`.
+- **[DEFERRED — CoPilot phase]** Whether the GitHub Copilot CLI/IDE host can run `node` via its
+  Bash tool (D12). This decides whether the port is a payload exercise or needs a different
+  execution model, so it stays open until that phase opens. Nothing on this branch depends on it:
+  the shipped hosts are Claude Code and pi.
+- **[RESOLVED]** pi's subagent dispatch payload — `docs/pi-agentic-pipeline-guide.md:75`: the example
+  extension's `subagent` tool, `agentScope: "both"` so project agents beat user agents, `cwd` passed
+  when the session directory differs, task prompt forwarded verbatim. Handoff semantics: the subagent
+  writes its own log (`scripts/prompts/executors/pi.md:95`). Proven by the unattended run at
+  `examples/workflow/run-20261031-125958/`.
+- **[POST-MERGE — needs data]** Whether `AUTO_SEND_CAP` (`contract.mjs:486`, one today) is the right
+  `auto` budget rather than zero or two. Source, once a week of nights exists: per run `events.jsonl`, the events with a
+  `gate` field whose `answer` was not an exact option label (the `interpretation` says so), split by
+  gate and policy. Zero is right if most send-backs repeat the same defect; two is right if a first
+  send-back usually succeeds. Do not decide this from impressions.
+
 ## Addendum — 2026-10-19
 
 **`docs_sync` under `auto` is settled: Skip.** The open question above (whether an unattended

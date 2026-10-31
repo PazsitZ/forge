@@ -138,5 +138,6 @@ The `fake-host` must be able to produce the take-1 fault classes and prove they 
 
 ## Related
 
+- `docs/todo/forge-driver-v2-manual-test.md` — the human walkthrough this suite cannot replace
 - `docs/todo/forge-driver-v2-tracker.md` — the AC checklist being driven by this plan
 - `docs/todo/forge-driver-v2-plan.md` — hazards H1–H9, SC-* stage contracts, R1–R17

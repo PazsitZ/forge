@@ -173,8 +173,10 @@ recovery-ladder change means the change reached past its scope.
 
 ## Open questions
 
-- **[VERIFY]** Whether pi's Bash tool streams a heredoc to stdin or requires a temp file —
-  confirm when the pi template lands in P5, and keep the argv path working until it does
-  (R-P1-6 exists for exactly this uncertainty).
-- **[VERIFY]** How `report.py` reacts to a handoff whose `certainty` is absent (it may render
-  a blank stage row) — confirm in P4 when the report is aligned with `contract.mjs`.
+- **[RESOLVED]** pi's `bash` tool streams a **quoted** heredoc to the child's stdin — verified on the
+  host and recorded in `scripts/prompts/executors/pi.md:143`, with a temp file and `< file` kept as the
+  documented fallback. The argv path stays supported (R-P1-6) because an answer must never reach the
+  shell as code.
+- **[RESOLVED]** It cannot happen. `certainty` is in `COMMON_HANDOFF_REQUIRED`
+  (`contract.mjs:232`), so a handoff without it fails the field rules and arrives at the report as a
+  `defects` line (`report.py:166-170`), not as a silently blank stage row.

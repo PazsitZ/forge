@@ -177,6 +177,16 @@ export const REWORK_CAUSES = {
     heading: 'Test-writer handoff',
     advance_says: 'go to the docs-writer with the tests still failing',
   },
+  // D3: a review finding that names only test files cannot be worked by the coder, whose
+  // definition bars it from `tests/`. The work goes to the stage that owns tests, and the
+  // cause says so — a silent re-route would read as the pipeline ignoring the escalation.
+  testwriter_review_fix: {
+    stage: STAGES.TEST_WRITER,
+    plain: 'The review findings name only test files, which the coder is barred from editing',
+    artifact: RUN_FILES.REVIEW_FINDINGS,
+    heading: 'Review findings',
+    advance_says: 'go to the docs-writer with the review findings still open',
+  },
 };
 
 // Id handles derived from the key list, so a handler map cannot name a cause the

@@ -295,6 +295,21 @@ function p5_diagram_matches_contract() {
     }
     assert.ok(/done/.test(text), `${file} does not show the run ending`);
   }
+
+  // The SVG check above proves the picture contains the stage names. It does not prove the
+  // generator still agrees with the contract: `pipeline.py` hand-authors its stage table and
+  // never imports `contract.mjs`, so a renamed stage would keep regenerating a green diagram.
+  // Compare the table itself — same names, same order, nothing extra drawn.
+  const source = fs.readFileSync(path.join(REPO, 'assets/pipeline.py'), 'utf8');
+  const drawn = source
+    .split('\n')
+    .filter((line) => /^\s*\(\s*"[a-z0-9]+",\s*"agent",/.test(line))
+    .map((line) => line.split('"')[5]);
+  assert.deepEqual(
+    drawn,
+    Object.values(STAGES),
+    `assets/pipeline.py draws ${JSON.stringify(drawn)} but contract.mjs defines ${JSON.stringify(Object.values(STAGES))} — the diagram is drift, fix the table and re-render`,
+  );
 }
 
 // ---- AC-P5-6 ---------------------------------------------------------------

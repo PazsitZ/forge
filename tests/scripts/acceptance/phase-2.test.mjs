@@ -302,6 +302,90 @@ function p2_review_present_first() {
   assert.ok(digestHas(gate, 'clean'), `the verdict belongs in the digest: ${JSON.stringify(gate.digest)}`);
 }
 
+// ---- D3: who owns a finding ------------------------------------------------
+
+const TEST_ONLY_FINDINGS = `# review findings
+
+## summary
+
+overall: issues-found
+files-reviewed: 1
+
+## per-file
+
+### tests/test_widget.py
+
+- status: issues
+- needs-deeper-look: none
+- **issues**:
+  - tests/test_widget.py:12 asserts the flag name before the rename, so the suite proves a claim nobody makes
+`;
+
+const MIXED_FINDINGS = `# review findings
+
+## summary
+
+overall: issues-found
+files-reviewed: 2
+
+## per-file
+
+### src/widget.mjs
+
+- status: issues
+- needs-deeper-look: none
+- **issues**:
+  - src/widget.mjs:44 returns the default before reading the flag
+
+### tests/test_widget.py
+
+- status: issues
+- needs-deeper-look: none
+- **issues**:
+  - tests/test_widget.py:12 asserts the flag name before the rename
+`;
+
+/**
+ * D3: the coder's definition bars it from `tests/`, so a finding that names only test files
+ * was a round that could return nothing — three of those and the run died at a cap gate. The
+ * driver routes on the paths the findings name, and says so. Mixed findings still go to the
+ * coder, because the source change is the blocking one.
+ */
+function p2_test_only_findings_route_to_test_writer() {
+  const tests = new Host();
+  tests.atReviewer();
+  tests.artifact(RUN_FILES.REVIEW_FINDINGS, TEST_ONLY_FINDINGS);
+  const toTests = tests.handoff(STAGES.QA_REVIEWER, {
+    ...SURE,
+    status: 'escalate',
+    escalate_to: STAGES.CODER,
+    escalate_reason: 'the suite asserts a flag name that no longer exists',
+  });
+  assert.equal(toTests.action, 'invoke_agent', JSON.stringify(toTests));
+  assert.equal(toTests.agent, STAGES.TEST_WRITER, 'a finding naming only test files cannot be worked by the coder');
+  assert.match(toTests.note || '', /barred from editing tests\//, 'the re-route has to be visible on the action');
+  assert.equal(tests.state().ledger.testwriter_review_fix, 1, 'the loop is budgeted like every other send-back');
+
+  const mixed = new Host();
+  mixed.atReviewer();
+  mixed.artifact(RUN_FILES.REVIEW_FINDINGS, MIXED_FINDINGS);
+  const toSource = mixed.handoff(STAGES.QA_REVIEWER, {
+    ...SURE,
+    status: 'escalate',
+    escalate_to: STAGES.CODER,
+    escalate_reason: 'the flag is read too late, and the suite asserts the old name',
+  });
+  assert.equal(toSource.agent, STAGES.CODER, 'a finding naming source alongside tests goes to the coder');
+
+  // The human's own words outrank the review's classification.
+  const instructed = new Host();
+  instructed.atReviewer();
+  instructed.artifact(RUN_FILES.REVIEW_FINDINGS, TEST_ONLY_FINDINGS);
+  instructed.handoff(STAGES.QA_REVIEWER, { ...SURE });
+  const asked = instructed.next('Fix the findings: src/widget.mjs:44 reads the flag too late');
+  assert.equal(asked.agent, STAGES.CODER, 'an instruction naming a source file is the user choosing the coder');
+}
+
 // ---- test failures (AC-P2-8) ----------------------------------------------
 
 function p2_test_fail_routing() {
@@ -597,6 +681,7 @@ const LANDED = {
   p2_resume_docs_writer_latest: ['AC-P2-14', p2_resume_docs_writer_latest],
   p2_gate_digest_resume_parity: ['AC-P2-15', p2_gate_digest_resume_parity],
   p2_gate_fields_carriage: ['AC-P2-7/15', p2_gate_fields_carriage],
+  p2_test_only_findings_route_to_test_writer: ['D3', p2_test_only_findings_route_to_test_writer],
   p2_templates_render_clean: ['AC-P2-5/14', p2_templates_render_clean],
 };
 

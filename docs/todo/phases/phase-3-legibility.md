@@ -149,8 +149,13 @@ it is fixing.
 
 ## Open questions
 
-- **[VERIFY]** Whether `story.py` should also read `events.jsonl` for its stage columns in
-  P4, or keep deriving stages from handoffs — confirm while aligning the report with
-  `contract.mjs`.
-- **[VERIFY]** Whether `status` should be plain prose instead of JSON for humans; confirm
-  during the dogfood run whether the executor renders JSON usefully.
+- **[RESOLVED]** Neither. `story.py` is only front-matter access for story files (`list` / `get` /
+  `stamp`) — it has no stage columns to source. Stage columns live in `report.py`, and it does both:
+  stages derived from handoffs (`report.py:156`), gates and policy from `events.jsonl` (`:158-159`,
+  `gate_rows()` at `:77-96`).
+  A stage with a handoff but no event still shows; a gate with no handoff still shows.
+- **[RESOLVED — with a caveat]** `status` stays JSON: it is one contract for both hosts, the nightly
+  and scripts read it, and the executor's job is to say it in a sentence — `pi.md:175-192` and
+  `claude.md` both tell it which fields to read. Caveat, stated honestly: the committed pi run never
+  called `status`, so the rendering was checked in the templates, not observed. If the next dogfood
+  shows a host dumping raw JSON at a human, that is the trigger to add a `--prose` flag — not before.

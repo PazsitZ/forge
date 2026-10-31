@@ -145,11 +145,18 @@ in `examples/` showing what a run leaves behind.
 
 ## Open questions
 
-- **[VERIFY]** pi's exact subagent dispatch payload and whether the subagent or the executor
-  writes the stage log file — settled by step 2 and recorded in the guide.
-- **[VERIFY]** Whether the pre-existing `run-20260723-135841` directory can be extended with a
-  synthetic `events.jsonl` or must be replaced by a re-recorded run; prefer re-recording,
-  because an example that predates the trail teaches the wrong shape.
-- **[VERIFY]** Whether `assets/pipeline.py` reading a `.mjs` file via regex is robust enough or
-  should shell out to `node -e` to import `contract.mjs`; decide in step 6, and prefer the
-  `node -e` import so the diagram cannot drift from the module's actual values.
+- **[RESOLVED]** Settled by step 2 as planned. Tool: the example extension's `subagent`; scope
+  `agentScope: "both"` so project agents win; `cwd` when the session directory differs; task prompt
+  verbatim — `docs/pi-agentic-pipeline-guide.md:75`. The **subagent** writes its own handoff log
+  (`scripts/prompts/executors/pi.md:95`); the executor never writes it on the agent's behalf.
+- **[RESOLVED]** Re-recorded, as the preference said. The shipped example is
+  `examples/workflow/run-20261031-125958/` with a real trail; `run-20260723-135841/` was not extended.
+  A synthesized `events.jsonl` would have taught exactly the wrong shape — an example readers trust
+  showing a trail nobody produced.
+- **[ premise wrong — restated as a follow-up]** There is no regex read to make robust:
+  `assets/pipeline.py` never opens `contract.mjs` (no `.mjs` reference anywhere in it). The stage table
+  is hand-authored at `pipeline.py:102-108`. So `p5_*`'s byte-identical regeneration check proves the
+  renderer is deterministic, **not** that the diagram agrees with the driver — a stage renamed in
+  `contract.mjs` would leave the SVG green. Cheap closing move, not done here: one assertion in
+  `phase-5.test.mjs` that the names in `pipeline.py`'s table are exactly `Object.values(STAGES)`.
+  Recorded in the tracker's follow-ups.

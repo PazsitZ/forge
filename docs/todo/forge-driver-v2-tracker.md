@@ -1,5 +1,5 @@
 ---
-status: in-progress   # P0–P5 all green on the branch; pending merge to master
+status: in-progress   # P0–P5 green (161 tests); OPEN-1, OPEN-2, D3 and the nightly-loop gap fixed 2026-10-31 — merge needs the manual walkthrough
 date: 2026-10-31
 tags: [tracker, workflow, orchestrator, forge-driver]
 source_doc: docs/todo/forge-driver-v2-plan.md
@@ -27,7 +27,7 @@ to `master` only when **all** its ACs are green.
 | decision trail + `status` | **done** (P3) — `events.jsonl` via the single `log.emit()` door; `status --run DIR` reads without advancing |
 | `scripts/forge.json` | **done** (P4) — six paths + `maxRework`, sourced per key |
 | `tests/scripts/fake-host.mjs` harness | **done** — plus `record-golden.mjs` and 7 golden transcripts; passes `--policy` and `FORGE_*` through the real CLI |
-| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **landed** — all six phases implemented, 73 scenarios (8 + 14 + 18 + 11 + 13 + 9), none skipped |
+| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **landed** — all six phases implemented, **78 scenarios** (8 + 15 + 19 + 11 + 16 + 9), none skipped |
 | host contracts | **done** (P5) — `scripts/prompts/executors/{claude,pi}.md`; `commands/forge.md` is a thin loader; `CALLABLE_VERBS` single-sources the CLI |
 | second-host proof | **done** (P5) — one unattended pi run to `done`, committed redacted at `examples/workflow/run-20261031-125958/` |
 | repository hygiene | **done** (P5) — `.gitignore` narrowed to four entries; `assets/pipeline.py`, the pi guide, `examples/` tracked; diagrams regenerate byte-identical |
@@ -35,18 +35,46 @@ to `master` only when **all** its ACs are green.
 | branch vs `master` | **rebased onto `dfe0b41`** (master tip, incl. explore-space skill) — step 0 done |
 
 **Current position: P5 complete — every phase is green and the neutrality claim has a run behind it.
-Nothing is left in the v2 plan; what is left is a merge to `master` and one open defect (D3, findings
-naming only test files route to the coder).**
+OPEN-1 (nightly) and OPEN-2 (answer interpretation) are **fixed** — see "Pre-merge findings" for the
+closure and the guard tests. What is left before merge: D3 (findings naming only test files route to
+the coder), and running the manual walkthrough.** Pre-merge manual walkthrough:
+`docs/todo/forge-driver-v2-manual-test.md` (M-1…M-11).
 69 / 69 ACs met (P0-1..8, P1-1..14, P2-1..15, P3-1..11, P4-1..12, P5-1..9 — AC-P0-8 closed when
-`forge.json` arrived in P4). Acceptance scenarios: 73 across phases 0–5 (8 + 14 + 18 + 11 + 13 + 9),
-all running.
-Suite: 156 pass / 0 skipped / 0 fail. Legacy 75/75, contract 8/8, goldens re-baselined for P4 and again
+`forge.json` arrived in P4). **Scenario counts, stated once:** the test plan *planned* 69 (8 + 14 +
+15 + 11 + 12 + 9); 75 are *landed* (8 + 15 + 18 + 11 + 14 + 9) because P2 gained 3 and P1/P4 gained
+1 each beyond the planned ids — two of them on 2026-10-31, `p1_negation_never_approves` and
+`p4_nightly_argv_contract`. Quote the landed number, not the planned one.
+Suite: 161 pass / 0 skipped / 0 fail. Legacy 75/75, contract 8/8, goldens re-baselined for P4 and again
 for P5 (idea-first template wording).
 
 P5's live run found three defects the harness could not see, all fixed on this branch: a planner handoff
 example that violated the driver's own required-field contract, a clean review's test-writer notes being
 counted as open findings (**D2**), and a policy abstention being logged as an invented gate answer
 (**D1**). Rule taken from each is in `docs/lessons/`.
+
+---
+
+## Pre-merge findings (review of 2026-10-31) — resolved same day
+
+Found while validating the branch against this plan. Both were outside what the acceptance suite
+could see — 156/156 green and 69/69 ACs caught neither. Options, measured blast radius and the
+rejected alternatives: `docs/todo/forge-driver-v2-fix-options.md`. Manual walkthrough:
+`docs/todo/forge-driver-v2-manual-test.md`.
+
+| id | defect | evidence | why the suite missed it | fix |
+|---|---|---|---|---|
+| **OPEN-1** | `scripts/nightly/nightly-forge.sh` called `"$driver" next` with no `--run <dir>`, so the CLI answered `error` + exit 1 and `run_pipeline` returned 1 — **every story died after its first agent** | `node scripts/forge-driver.mjs next` → `{"action":"error","error":"next requires --run <dir>"}` | AC-P4-10 accepted the wrapper with `assert.match(nightly, /forge-driver\.mjs/)` plus absence greps. Text matching cannot tell a legal call from an illegal one | **FIXED (N-A + N-B1)** — `run_dir` captured from `start` and passed at both call sites; new scenario `p4_nightly_argv_contract` checks every `"$driver" <verb>` line in the wrapper against the verb's required flags from `contract.mjs`. Verified by mutation: deleting `--run` from the wrapper fails that scenario. Rejected: N-C (port the loop to Node — right end, wrong window), N-D (driver guesses the run — loses the no-ambiguity invariant). The loop still has no end-to-end run test: that is N-B2, follow-up. Lesson: `docs/lessons/2026-10-31-static-greps-cannot-accept-a-shell-loop.md` |
+| **OPEN-2** | `interpret.mjs` read rejections as approvals. Substring keyword list including `yes/ok/fine/proceed`, and ordinals ran **before** keywords, against D6 | `not ok` → `Approve`; `do not proceed` → `Approve`; `the build is broken` → `Approve` (`ok` inside `br-ok-en`); `one more time` → option 1 by position | free-text tests asserted that an unrecognised answer reaches the rework branch; none asserted that a *negative* answer is not read as approval | **FIXED (variant B)** — keywords now precede ordinals; needles match whole words; a refusal cue (`not/no/never/cannot/hold/wait/cancel/reject`…) vetoes an `Approve`/`Proceed anyway` read; a word ordinal counts only alone or before punctuation. Rejections fall to the gate's rework branch with the text verbatim, so the worst reading costs a rework round. Guard: `p1_negation_never_approves` (fails if the guard is removed). Praise (`ok`, `looks good`, `lgtm`) still approves. Rejected: C (strict, D6 letter — would burn a planner round on `yes` and rewrite `p1_free_text_gate` + R-P1-4), D (confirmation round — right long-term, needs new state and both executor templates; hold for its own phase) |
+
+Smaller items, **all closed 2026-10-31**:
+
+| item | closure |
+|---|---|
+| nightly host coupling (`CLAUDE_BIN`, `--output-format json`, `--permission-mode dontAsk`) outside the `*.md`/`*.mjs` neutrality grep | Claim narrowed, code unchanged: D12 gained a scope note and README a "one honest limit" paragraph — driver and executor templates are host-neutral, the nightly harness is Claude-only. Closing it properly is the `FORGE_HOST_CMD` port (see fix-options N-C) |
+| `phase-4-unattended-config.md` `[VERIFY]` showed `claude -p "/forge …"` | Rewritten as `[RESOLVED]`: the nightly loops on the driver directly and hands the host `task_prompt` only |
+| `forge-driver-v2-design.md:151` promised a YAML front-matter fallback | Design corrected to the parser's real order (bare → fenced in head → fenced anywhere), with the reason there is no YAML path |
+| scenario count said 73, test plan said 69 | Both restated above: 69 planned, 78 landed, and why they differ |
+| `docs/todo.md`, `docs/todo/paralell-coder.md`, `docs/todo/archive/`, `docs/todo/20261022-review-highlight-stage-design.md` untracked | `git add`ed — the `.gitignore` comment already said an ignored document is one that can vanish |
 
 ---
 
@@ -412,12 +440,28 @@ review's test-writer notes were counted as open findings, bouncing test work to 
 `agents/planner.md`'s handoff example omitted two required fields, so a planner following its own spec
 had its handoff rejected.
 
-**Open — D3:** findings naming only test files still route to the coder, which is barred from `tests/`.
+**Fixed 2026-10-31 — D3:** findings naming only test files used to route to the coder, which is barred
+from `tests/`; three such rounds and the run died at a cap gate on a handoff that was technically fine.
+`ownerOfFindings()` (`machine.mjs`) now reads the paths out of the finding lines: all test paths →
+`testwriter_review_fix` sends the work to the test-writer; a source path, mixed paths, or no path →
+coder as before. Applied at the reviewer's escalation and at the review gate's `Fix` option, where the
+human's own words win if they name a file. Guarded by `p2_test_only_findings_route_to_test_writer` and
+by the new cause's slot in `p3_ledger_cap_per_cause`; mutation-verified (classifier pinned to `coder` →
+one red test). The coder's bar is unchanged — the stage that wrote the code still does not decide how
+it is proved. See `docs/changelog/20261031-forge-driver-v2-pre-merge-fixes.md`.
+
+<details><summary>Original finding, as recorded on 2026-10-31</summary>
+
 P5 changed what a finding *is*, not who receives one. Needs routing on the file class named, plus a
 ruling on whether a plan may authorise a coder to write a test. Recorded in the changelog.
 
 Run record: `docs/workflow/run-20261031-131619/work-log.md` ·
 Changelog: `docs/changelog/20261031-forge-driver-v2-p5-hosts-hygiene.md`
+
+The ruling came out as: no. The coder's bar on `tests/` stays absolute, and the driver stops sending it
+work it cannot do.
+
+</details>
 
 **Phase gate:** all 9 green → merge. ✅ met 2026-10-31 (manual + one real pi run — not a `/forge` run).
 
@@ -468,6 +512,24 @@ Which phase retires which take-1 fault (F1–F18 from the design doc).
       versioning and the policy fields, so it could not show what the machine does now. It stays
       where it is as history; the committed example is
       `examples/workflow/run-20261031-125958/`, recorded on pi under `--policy auto`.
+
+## Follow-ups, in priority order (opened 2026-10-31)
+
+Nothing here blocks a merge, and none of it should be quietly started as part of one.
+
+| # | item | why it is open | entry point |
+|---|---|---|---|
+| F-1 | ~~**D3** — findings naming only test files still route to the coder~~ **done 2026-10-31** | routing looked at the escalation, not at what the findings named | `ownerOfFindings()` in `machine.mjs`; guarded by `p2_test_only_findings_route_to_test_writer` |
+| F-2 | ~~**Nightly loop end-to-end** (N-B2)~~ **done 2026-10-31** | `p4_nightly_argv_contract` checked the calls were legal; nothing ran the loop | `p4_nightly_loop_reaches_done` + `p4_nightly_loop_never_answers_a_gate` run the real wrapper in a throwaway repo against a driver stub; dropping `--run` turns both red. A Node port waits for F-6 |
+| F-3 | ~~**Diagram drift**~~ **done 2026-10-31** | `pipeline.py` hand-authored its stage table and never imported the contract | `p5_diagram_matches_contract` now compares the drawn labels to `Object.values(STAGES)`; renaming a stage in `pipeline.py` turns it red |
+| F-4 | ~~**`.pi/` untracked and not ignored**~~ **done 2026-10-31** | an untracked, unignored directory looks like a source and vanishes like one | `.gitignore` now ignores `.pi` beside `.claude`, with the reason: host directories are install targets, `agents/` is the source |
+| F-5 | **Confirmation round for non-exact reads** (option D) — a paraphrase can still choose an irreversible option | today's guard makes a wrong read cost a rework round; it does not make it impossible | `interpret.mjs` returns a confidence flag; gate re-asks once. Needs state + both executor templates: its own phase |
+| F-6 | **`FORGE_HOST_CMD`** (N-C) — the nightly names `CLAUDE_BIN` and Claude's flags | host-neutrality holds for driver and templates, not the batch harness | port the host call behind one env contract; do it as its own change, not inside a merge window |
+| F-7 | **`AUTO_SEND_CAP` from data** — see the post-merge notes in plan, design and `phase-4-unattended-config.md` | one per gate is inherited from `gate.sh`, not measured | seven mornings of `events.jsonl` |
+
+Doc sweep the same day: every `[VERIFY]` in the plan, the design and the phase docs now carries an
+answer with a `file:line`, or a `[POST-MERGE]` tag naming the data it needs. The tracker list above
+this section was already accurate; the stale copies were in the plan and phase documents.
 
 ## Related
 

@@ -156,6 +156,15 @@ its own location, and a partial copy fails at the first stage.
 **Host permission:** Bash (or the host's shell tool) must be allowed to run `node {driver-script}`.
 `/forge` cannot start without it. Node.js is required — there is no LLM-driven routing fallback.
 
+**Node floor: 20.** The number lives in `scripts/forge/contract.mjs` as `NODE_FLOOR_MAJOR` and
+`doctor` checks the running interpreter against it, so the floor is enforced and cannot drift from
+this page. Measured on this repo: the driver and all 158 acceptance/unit scenarios pass on Node
+20.19.2 and on 22.23.2. One command differs — `node --test "tests/scripts/**/*.test.mjs"` works
+because Node 22 expands the glob itself; on Node 20 the pattern reaches `--test` as a literal path
+and the run dies with `Could not find '…**….test.mjs'`. On Node 20 let the shell expand it
+(unquoted) or list files: `node --test $(find tests -name '*.test.mjs')`. Use the quoted form in
+cron and CI, which run the floor you install.
+
 **If not applicable:** never — this placeholder is mandatory.
 
 ---

@@ -1,4 +1,8 @@
+# Host directories are install targets, not sources: `agents/` and `commands/` are tracked, and
+# bootstrap.md copies them wherever the host in use looks (`.claude/` for Claude Code, `.pi/` for pi).
+# Tracking a copy would make it a second source of truth, so both stay out.
 .claude
+.pi
 __pycache__/
 
 # Run artifacts and nightly logs are machine output, not documentation, so they stay out of

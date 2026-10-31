@@ -531,6 +531,11 @@ export const REWORK_RETRY = {
   [REWORK_CAUSE.CODER_TEST_FIX](state, vars) {
     return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_TESTBUG, { escalate_reason: vars.escalate_reason || '' });
   },
+  // D3: the findings named tests, so the stage that owns tests gets them. The test-writer's
+  // own prompt already opens on review-findings.md, so no new template is needed.
+  [REWORK_CAUSE.TESTWRITER_REVIEW_FIX](state) {
+    return invokeAgent(state, STAGES.TEST_WRITER, TEMPLATES.TEST_WRITER, {});
+  },
 };
 
 /**
@@ -546,7 +551,44 @@ export const REWORK_ADVANCE = {
   [REWORK_CAUSE.CODER_REVIEW_FIX]: { stage: STAGES.TEST_WRITER, template: TEMPLATES.TEST_WRITER },
   [REWORK_CAUSE.CODER_USER_FIX]: { stage: STAGES.TEST_WRITER, template: TEMPLATES.TEST_WRITER },
   [REWORK_CAUSE.CODER_TEST_FIX]: { stage: STAGES.DOCS_WRITER, template: TEMPLATES.DOCS_WRITER },
+  [REWORK_CAUSE.TESTWRITER_REVIEW_FIX]: { stage: STAGES.DOCS_WRITER, template: TEMPLATES.DOCS_WRITER },
 };
+
+// ---- D3: who can act on a finding -----------------------------------------
+
+// A finding is workable by the coder only if some named path is outside `tests/`: the
+// coder's own definition forbids it from writing there, so a test-only finding sent to
+// the coder produced an empty round, three strikes and a gate (D3).
+const PATH_TOKEN = /(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+|[A-Za-z0-9_-]+\.[A-Za-z]{1,5}\b/g;
+const TEST_PATH = /(^|\/)tests\/(?!\/)\S+|(^|\/)__tests__\/\S+|^test_[^\/]+\.[a-z]+$|_[tT]est\.[a-z]+$|\.(test|spec)\.[a-z]+$/;
+
+/**
+ * The stage that can act on a set of findings.
+ *
+ * All paths test-only → the test-writer. Anything else — a source path, mixed paths, or
+ * no path at all — → the coder, which is today's behaviour and the safe default: the
+ * test-writer sees the review anyway, so a mixed round loses nothing the coder can do.
+ */
+export function ownerOfFindings(lines) {
+  const paths = [];
+  for (const line of Array.isArray(lines) ? lines : [lines]) {
+    for (const match of String(line || '').matchAll(PATH_TOKEN)) {
+      const token = match[0].replace(/[.,;)]+$/, '');
+      if (token.includes('/') || token.includes('.')) paths.push(token);
+    }
+  }
+  if (paths.length === 0) return STAGES.CODER;
+  return paths.every((p) => TEST_PATH.test(p)) ? STAGES.TEST_WRITER : STAGES.CODER;
+}
+
+// Findings as stored on state by the validator snapshot; absent for a stage that never
+// produced a review.
+const TEST_ONLY_NOTE =
+  'The findings named only test files, so the test-writer got them: the coder is barred from editing tests/.';
+
+function reviewFindingLines(state) {
+  return (state.verdicts && state.verdicts[STAGES.QA_REVIEWER] && state.verdicts[STAGES.QA_REVIEWER].findings) || [];
+}
 
 /**
  * Spend one round of `cause`, then either send the work back or stop and ask.
@@ -642,6 +684,16 @@ export const GATE_HANDLERS = {
     if (option === OPTION.APPROVE) return invokeAgent(state, STAGES.TEST_WRITER, TEMPLATES.TEST_WRITER, {});
     if (option === OPTION.FIX) {
       const instruction = followUp || '';
+      // D3 again: "Fix the findings" is answered by whoever can edit what the findings name.
+      // The user's own words decide when they name a path; otherwise the review's list does.
+      const owner = ownerOfFindings(instruction.trim() ? [instruction] : reviewFindingLines(state));
+      if (owner === STAGES.TEST_WRITER) {
+        const action = rework(state, REWORK_CAUSE.TESTWRITER_REVIEW_FIX, { instruction }, () =>
+          invokeAgent(state, STAGES.TEST_WRITER, TEMPLATES.TEST_WRITER, {}),
+        );
+        if (action.action === ACTIONS.INVOKE_AGENT) action.note = TEST_ONLY_NOTE;
+        return action;
+      }
       return rework(state, REWORK_CAUSE.CODER_USER_FIX, { instruction }, () =>
         invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_USER, { instruction }),
       );
@@ -730,6 +782,16 @@ export function processAfterCoder(state, handoff) {
 export function processAfterQaReviewer(state, handoff) {
   if (handoff.status === STATUS.ESCALATE && handoff.escalate_to === STAGES.CODER) {
     const escalate_reason = handoff.escalate_reason || '';
+    // D3: the reviewer named the coder, but if every path in its findings is a test file,
+    // the coder cannot act on the work — its definition bars it from `tests/`. Send it to
+    // the stage that owns tests, and say why in the trail and the digest.
+    if (ownerOfFindings(reviewFindingLines(state)) === STAGES.TEST_WRITER) {
+      const action = rework(state, REWORK_CAUSE.TESTWRITER_REVIEW_FIX, { escalate_reason }, () =>
+        invokeAgent(state, STAGES.TEST_WRITER, TEMPLATES.TEST_WRITER, {}),
+      );
+      if (action.action === ACTIONS.INVOKE_AGENT) action.note = TEST_ONLY_NOTE;
+      return action;
+    }
     return rework(state, REWORK_CAUSE.CODER_REVIEW_FIX, { escalate_reason }, () =>
       invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_REVIEW, {}),
     );

@@ -314,12 +314,23 @@ else:
 run_pipeline() {
     local worktree="$1" story_rel="$2" err_log="$3"
     local driver="$worktree/scripts/forge-driver.mjs"
-    local out action agent prompt waits=0 turns=0
+    local out action agent prompt run_dir waits=0 turns=0
 
     : > "$err_log"
     out=$(cd "$worktree" && "$NODE_BIN" "$driver" start --args "$story_rel" --policy auto 2>>"$err_log")
     if [[ -z "$out" ]]; then
         log "   the driver printed nothing for start — see $err_log"
+        return 1
+    fi
+
+    # Every call after this one names the run directory. `next` with no `--run` is an
+    # error by design — the driver will not guess which run in the directory is
+    # meant — and a bare `next` here killed every story after its first agent while
+    # the acceptance greps went on passing, because a grep can prove a filename is
+    # present and cannot prove a call is legal.
+    run_dir=$(printf '%s' "$out" | jfield run_dir)
+    if [[ -z "$run_dir" ]]; then
+        log "   start returned no run_dir — see $err_log"
         return 1
     fi
 
@@ -341,7 +352,7 @@ run_pipeline() {
                 # An agent that crashed still left something in the run directory, and
                 # the driver is what decides what a missing or broken handoff means.
                 # Pre-empting that judgement here would be pipeline logic.
-                out=$(cd "$worktree" && "$NODE_BIN" "$driver" next 2>>"$err_log")
+                out=$(cd "$worktree" && "$NODE_BIN" "$driver" next --run "$run_dir" 2>>"$err_log")
                 ;;
             ask_user)
                 log "   UNANSWERED GATE $(printf '%s' "$out" | jfield gate): the policy has no rule for it, and inventing one here is the thing this rewrite removed"
@@ -355,7 +366,7 @@ run_pipeline() {
                 fi
                 log "   $(printf '%s' "$out" | jfield note) (attempt $waits)"
                 sleep 5
-                out=$(cd "$worktree" && "$NODE_BIN" "$driver" next 2>>"$err_log")
+                out=$(cd "$worktree" && "$NODE_BIN" "$driver" next --run "$run_dir" 2>>"$err_log")
                 ;;
             done)
                 log "   done in $turns step(s)"

@@ -141,9 +141,11 @@ by. P0 fixes nothing — it makes the fixes safe to make.
 
 ## Open questions
 
-- **[VERIFY]** Node floor for the shipped driver — confirm while renaming the suite in step 5
-  (directory-mode discovery differs across 18/20/22) and write the floor into
-  `bootstrap.md`.
-- **[VERIFY]** Whether `master:skills/curate-learnings/` expects `docs/lessons/` to be
-  gitignored; the templates reference it in P5's hygiene work, and an unexpected interaction
-  here would change P5's `.gitignore` step rather than P0's.
+- **[RESOLVED]** Node floor: **20**, written into `bootstrap.md` and enforced as
+  `contract.mjs` `NODE_FLOOR_MAJOR` (checked by `doctor`). Measured: everything passes on 20.19.2
+  and 22.23.2. The discovery difference is real but is about the **command**, not the code —
+  `node --test "tests/scripts/**/*.test.mjs"` relies on Node 22 expanding the glob; on 20 the quoted
+  pattern is taken literally and nothing runs. `bootstrap.md` carries both forms.
+- **[RESOLVED]** `skills/curate-learnings` reads and writes `docs/lessons/` (SKILL.md:15) and expects
+  nothing to be gitignored there. P5's `.gitignore` ignores only `/docs/workflow/` and `/docs/nightly/`,
+  so the lessons stay versioned — the intended state.

@@ -170,8 +170,16 @@ before a run burns subagent calls. This closes the F12 hole — the nightly curr
   and record `docs_pending`; living-doc edits and design-doc archives stay a human pass.
   R-P4-2, R-P4-3 and AC-P4-6 already state it; the nightly report's pending-docs column belongs
   to step 7.
-- **[VERIFY]** Send-back allowance per gate under `auto` — one, as `gate.sh` had it; confirm
-  from a week of `events.jsonl` counts after this phase merges.
-- **[VERIFY]** Whether the thin executor can be invoked as a slash command from the nightly
-  (`claude -p "/forge … --policy auto"`) or must invoke the driver directly and loop in
-  bash; confirm while rewriting `nightly-forge.sh:169-178`.
+- **[POST-MERGE — needs data]** Send-back allowance per gate under `auto`: one today, as `gate.sh` had
+  it. Read seven mornings before changing it. Per run directory in `docs/nightly/`, in `events.jsonl`,
+  take the events with a `gate` field and a `policy: "auto"`; the ones whose `answer` was not an exact
+  label (the `interpretation` says so) are the send-backs. Group by gate: a gate where send-backs keep
+  failing the same way wants zero and a human; a gate where the second attempt usually clears wants
+  two. `report.py`'s gate rows already render most of this per story.
+- **[RESOLVED]** The nightly must invoke the driver directly and loop in bash — it does not call
+  `/forge`. `run_pipeline` calls `start --policy auto`, then loops on `next --run <dir>`, performing
+  each action: it hands the host `task_prompt` from the action and nothing else. The slash-command
+  form would put the orchestration back in the model's hands, which is what `p4_nightly_thin_runner`
+  greps against (`-p "/`). See `scripts/nightly/nightly-forge.sh:326` (`start`) and `:347` (host
+  invocation). The `CLAUDE_BIN` and `--output-format json` in that host call are the nightly's own
+  Claude coupling, recorded as a known limit in D12's scope note, not driver behaviour.

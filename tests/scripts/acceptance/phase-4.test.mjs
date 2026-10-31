@@ -19,10 +19,12 @@ import { fileURLToPath } from 'node:url';
 import {
   ACTIONS,
   AUTO_SEND_CAP,
+  CALLABLE_VERBS,
   DOCTOR_CHECKS,
-  GATES,
   GATE_ID,
+  GATES,
   OPTION,
+  VERB,
   POLICY,
   POLICIES,
   RUN_FILES,
@@ -511,6 +513,49 @@ function p4_doctor_fail() {
 
 // ---- AC-P4-10 --------------------------------------------------------------
 
+/**
+ * AC-P4-10, the half the greps could not do: every `$driver <verb>` call in the
+ * nightly wrapper is a call the CLI would accept.
+ *
+ * `p4_nightly_thin_runner` proves the wrapper mentions `forge-driver.mjs` and
+ * `--policy auto`, and proves the retired orchestrator is gone. Absence checks
+ * cannot see a call that is present but illegal: the wrapper ran
+ * `"$driver" next` with no `--run` for a whole revision, which the CLI answers
+ * with `error` and exit 1, so every story stopped after its first agent while the
+ * scenario stayed green.
+ *
+ * Static, like the greps — it proves the argv is legal, not that the loop reaches
+ * `done`. That half needs a stub host (`N-B2` in
+ * docs/todo/forge-driver-v2-fix-options.md).
+ */
+function p4_nightly_argv_contract() {
+  const nightly = fs.readFileSync(path.join(REPO, 'scripts', 'nightly', 'nightly-forge.sh'), 'utf8');
+  // Flags the CLI refuses to run without, read from the entry point's own branches.
+  const REQUIRED = { [VERB.START]: ['--args'], [VERB.NEXT]: ['--run'], [VERB.STATUS]: ['--run'], [VERB.DOCTOR]: [] };
+
+  const calls = [...nightly.matchAll(/"\$driver"\s+(\w+)([^\n]*)/g)];
+  assert.ok(calls.length >= 3, `expected the wrapper to call the driver several times, found ${calls.length}`);
+
+  for (const [, verb, rest] of calls) {
+    assert.ok(
+      CALLABLE_VERBS.includes(verb),
+      `the wrapper calls "${verb}", which is not a callable verb (${CALLABLE_VERBS.join(', ')})`,
+    );
+    assert.ok(REQUIRED[verb], `${verb} has no required-flag entry — add it to REQUIRED in this scenario`);
+    for (const flag of REQUIRED[verb]) {
+      assert.match(
+        rest,
+        new RegExp(`${flag} "[^"\n]+"`),
+        `the wrapper's "${verb}" call is missing ${flag} <value>: \`${rest.trim()}\``,
+      );
+    }
+    if (verb === VERB.START) {
+      // Unattended: a nightly that leaves a gate open sleeps until someone answers it.
+      assert.match(rest, /--policy\s+auto/, `the wrapper's start must set the auto policy: \`${rest.trim()}\``);
+    }
+  }
+}
+
 function p4_nightly_thin_runner() {
   // No live surface mentions the retired orchestrator. History in docs/ keeps its
   // wording — append-only history is not a reference.
@@ -696,10 +741,162 @@ const LANDED = {
   p4_doctor_pass: ['AC-P4-8', p4_doctor_pass],
   p4_doctor_fail: ['AC-P4-9', p4_doctor_fail],
   p4_nightly_thin_runner: ['AC-P4-10', p4_nightly_thin_runner],
+  // N-B2: the loop itself, run against a stub driver — see the section above.
+  p4_nightly_loop_reaches_done: ['N-B2', p4_nightly_loop_reaches_done],
+  p4_nightly_loop_never_answers_a_gate: ['N-B2', p4_nightly_loop_never_answers_a_gate],
+  p4_nightly_argv_contract: ['AC-P4-10', p4_nightly_argv_contract],
   p4_tool_guard: ['AC-P4-11', p4_tool_guard],
   p4_single_machine_property: ['AC-P4-12', p4_single_machine_property],
 };
 
 for (const [name, [ac, fn]] of Object.entries(LANDED)) {
   test(`${name} [${ac}]`, fn);
+}
+
+// ---- the nightly loop, run for real (N-B2) ----------------------------------
+//
+// `p4_nightly_argv_contract` reads the wrapper and checks its calls are legal. That is
+// what a grep can do, and it is not the same as the loop finishing: the bug that killed
+// every nightly story (a bare `next`) left every grep green. These scenarios run
+// `nightly-forge.sh` against a throwaway repo, a driver stub that replays a scripted
+// action list, and a host stub that commits.
+
+const NIGHTLY_SRC = path.join(REPO, 'scripts', 'nightly');
+
+function scratchNightlyRepo(t, actions) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nightly-'));
+  const write = (rel, content, mode) => {
+    const at = path.join(root, rel);
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.writeFileSync(at, content, mode === undefined ? 'utf8' : { mode });
+  };
+
+  // The wrapper resolves the repo from its own location, so the fixture is a repo.
+  fs.mkdirSync(path.join(root, 'scripts', 'nightly'), { recursive: true });
+  for (const name of ['nightly-forge.sh', 'story.py', 'report.py']) {
+    fs.copyFileSync(path.join(NIGHTLY_SRC, name), path.join(root, 'scripts', 'nightly', name));
+  }
+  write('scripts/nightly/nightly-settings.json', '{}\n');
+  write('scripts/forge.json', '{"version":2}\n');
+  write('hooks/tool_guard.py', '# stub: the wrapper only requires it to be committed\n');
+
+  // Driver stub: replays `actions` one per `next`, logs every argv, and — like the real
+  // CLI — refuses a `next` that does not name a run. That refusal is the whole point:
+  // drop `--run` from the wrapper and the story fails here instead of quietly proceeding.
+  write('scripts/forge-driver.mjs', `
+import fs from 'node:fs';
+import path from 'node:path';
+const [verb, ...rest] = process.argv.slice(2);
+fs.appendFileSync(process.env.NIGHTLY_FAKE_LOG, verb + '\\x1f' + rest.join('\\x1f') + '\\n');
+const flag = (name) => { const i = rest.indexOf(name); return i === -1 ? null : rest[i + 1]; };
+if (verb === 'doctor') process.exit(0);
+if (verb === 'start') {
+  const run = path.join(process.cwd(), 'docs', 'workflow', 'run-fake');
+  fs.mkdirSync(run, { recursive: true });
+  // Record what was handed back, so the test can check the wrapper returns to *this*
+  // run rather than to any run sitting in the directory.
+  fs.writeFileSync(process.env.NIGHTLY_FAKE_RUN, run);
+  console.log(JSON.stringify({ run_dir: run, action: 'invoke_agent', agent: 'planner', task_prompt: 'plan it' }));
+  process.exit(0);
+}
+if (verb === 'next') {
+  if (!flag('--run')) { console.error('next requires --run <dir>'); process.exit(2); }
+  const script = JSON.parse(fs.readFileSync(process.env.NIGHTLY_FAKE_SCRIPT, 'utf8'));
+  const cursor = fs.existsSync(process.env.NIGHTLY_FAKE_CURSOR)
+    ? parseInt(fs.readFileSync(process.env.NIGHTLY_FAKE_CURSOR, 'utf8'), 10) : 0;
+  fs.writeFileSync(process.env.NIGHTLY_FAKE_CURSOR, String(cursor + 1));
+  console.log(JSON.stringify(script[cursor] ?? { action: 'done' }));
+  process.exit(0);
+}
+console.error('unexpected verb ' + verb);
+process.exit(2);
+`);
+
+  // Host stub: performs the work the driver asked for, badly enough to produce a commit.
+  write('bin/fake-claude', `#!/usr/bin/env bash
+echo "work" >> "$PWD/work.txt"
+git add work.txt >/dev/null 2>&1
+git -c user.email=nightly@example.com -c user.name=nightly commit -qm "nightly work" || true
+echo '{"result":"ok"}'
+`, 0o755);
+
+  write('docs/nightly/S-1.md', '---\nid: S-1\ntitle: Test story\npriority: 1\nstatus: pending\n---\n\nGoal.\n');
+
+  const git = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+  git('init', '-q', '-b', 'master');
+  git('config', 'user.email', 'fixture@example.com');
+  git('config', 'user.name', 'fixture');
+  git('add', '-A');
+  git('commit', '-qm', 'fixture');
+
+  const env = {
+    ...process.env,
+    NIGHTLY_FAKE_LOG: path.join(root, 'driver-calls.log'),
+    NIGHTLY_FAKE_SCRIPT: path.join(root, 'script.json'),
+    NIGHTLY_FAKE_CURSOR: path.join(root, 'cursor'),
+    NIGHTLY_FAKE_RUN: path.join(root, 'run-dir.txt'),
+    CLAUDE_BIN: path.join(root, 'bin', 'fake-claude'),
+    WORKTREE_BASE: path.join(root, 'wt'),
+    LOCK_FILE: path.join(root, 'nightly.lock'),
+    SKIP_REPORT: '1',
+    MAX_TURNS: '10',
+    STORY_TIMEOUT: '30s',
+  };
+  fs.writeFileSync(path.join(root, 'script.json'), JSON.stringify(actions));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return { root, env, calls: () => fs.readFileSync(env.NIGHTLY_FAKE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => l.split('\x1f')) };
+}
+
+function runNightly(fixture) {
+  return spawnSync('bash', [path.join(fixture.root, 'scripts', 'nightly', 'nightly-forge.sh')], {
+    cwd: fixture.root, encoding: 'utf8', env: fixture.env, timeout: 120000,
+  });
+}
+
+function p4_nightly_loop_reaches_done(t) {
+  const fixture = scratchNightlyRepo(t, [
+    { action: 'invoke_agent', agent: 'coder', task_prompt: 'code it' },
+    { action: 'done' },
+  ]);
+  const res = runNightly(fixture);
+  assert.equal(res.status, 0, `nightly should exit 0:\n${res.stdout}\n${res.stderr}`);
+  assert.match(res.stdout, /done in \d+ step\(s\)/, `the loop never reported finishing:\n${res.stdout}`);
+
+  const calls = fixture.calls();
+  const start = calls.find((c) => c[0] === 'start');
+  assert.ok(start, 'the wrapper never started a run');
+  assert.equal(start[2], 'docs/nightly/.incoming/S-1.md', 'the story should reach the driver as a worktree-relative path');
+  assert.ok(start.includes('--policy') && start[start.indexOf('--policy') + 1] === 'auto', 'nightly must run the auto policy');
+
+  const nexts = calls.filter((c) => c[0] === 'next');
+  assert.equal(nexts.length, 2, `one next per invoke_agent plus the finishing one, got ${nexts.length}`);
+  const startedRun = fs.readFileSync(path.join(fixture.root, 'run-dir.txt'), 'utf8').trim();
+  for (const call of nexts) {
+    const run = call[call.indexOf('--run') + 1];
+    assert.equal(run, startedRun, `every next must name the run start returned, got \`${call.join(' ')}\``);
+  }
+
+  const verdicts = fs.readdirSync(path.join(fixture.root, 'docs', 'nightly', 'done'));
+  assert.deepEqual(verdicts, ['S-1.md'], 'a finished story leaves the queue');
+}
+
+function p4_nightly_loop_never_answers_a_gate(t) {
+  const fixture = scratchNightlyRepo(t, [
+    { action: 'ask_user', gate: 'vague_problem', question: 'Which way?', options: [{ label: 'Fix' }] },
+  ]);
+  const res = runNightly(fixture);
+  assert.match(res.stdout, /UNANSWERED GATE vague_problem/, `the gate should be named, not guessed:\n${res.stdout}`);
+
+  // The wrapper's job ends there: no host call after the gate, no answer fed back.
+  const calls = fixture.calls();
+  const gateAt = calls.findIndex((c) => c[0] === 'next');
+  assert.equal(calls.slice(gateAt).filter((c) => c[0] === 'next').length, 1,
+    'after an unanswered gate the wrapper must stop, not keep polling');
+  const days = fs.readdirSync(path.join(fixture.root, 'docs', 'nightly', 'reports', '.results'));
+  const records = days.flatMap((day) => fs.readdirSync(path.join(fixture.root, 'docs', 'nightly', 'reports', '.results', day))
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => JSON.parse(fs.readFileSync(path.join(fixture.root, 'docs', 'nightly', 'reports', '.results', day, name), 'utf8'))));
+  assert.equal(records.length, 1, 'the run should still be recorded');
+  assert.equal(records[0].verdict, 'failed',
+    `an unanswered gate is a failure the policy owns, not a success: ${JSON.stringify(records[0])}`);
 }

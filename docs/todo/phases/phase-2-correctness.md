@@ -168,11 +168,11 @@ that ends the run. Resume stops inventing errors.
 
 ## Open questions
 
-- **[VERIFY]** Whether master's docs-writer emits `docs_updated`/`docs_pending` under exactly
-  those key names — the branch-era agent file predates them; confirm against
-  `master:agents/docs-writer.md` while writing step 6 and align `contract.mjs` to master, not
-  the other way round.
-- **[VERIFY]** Whether `plan.md` in practice contains `## Hazards` on plans produced by the
-  current planner prompt (master requires it; the take-1 planner prompt did not) — confirm
-  from the first real run in this phase and, if it is systematically absent, fix the template
-  rather than relaxing SC-planner-1.
+- **[RESOLVED]** The key names are `docs_updated` and `docs_pending` — confirmed against
+  `master:agents/docs-writer.md:316-317`, and `contract.mjs:274-275` lists those two. Master's naming
+  won, as required.
+- **[RESOLVED]** It does. `agents/planner.md:183` carries the section and `:221` states the rule; the
+  validator enforces it (`validators.mjs:155-162`, empty-with-no-rows is a defect). The live pi run in
+  `examples/workflow/run-20261031-125958/` produced a plan with `## Hazards` (`plan.md:35`), and the trail's first
+  send-back was a Hazards-row defect (`## Hazards has text but no rows`) — proof the check fires on
+  real output, not just on fixtures.

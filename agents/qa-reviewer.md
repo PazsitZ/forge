@@ -67,13 +67,13 @@ The `needs-deeper-look: true` flag tells the test-writer to re-read that file. S
 
 ## Escalation
 
-If you find a high-risk issue that makes the implementation fundamentally incorrect, set `certainty: unsure` in the handoff payload and describe the issue in `why-handover`. The dispatcher will route back to the coder.
+If you find a high-risk issue that makes the implementation fundamentally incorrect, set `certainty: unsure` in the handoff payload and describe the issue in `why-handover`. The driver will route it back to the coder.
 
 ## Handoff log
 
 Write to `{workflow-dir}/run-{ts}/qa-reviewer.md`.
 
-**Part 1 — JSON front-matter (dispatcher reads this only):**
+**Part 1 — JSON front-matter (the driver reads this only):**
 
 ```json
 {

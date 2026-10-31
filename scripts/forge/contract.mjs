@@ -224,6 +224,11 @@ export const SUMMARY_LOG_FILES = [
 // (`"escalate": false, "escalate_to": null`), so requiring a value would reject
 // every healthy handoff. validateHandoff checks the trio for consistency instead
 // — escalate:true demands the other two (R-P1-2).
+//
+// `agent` and `ts` stay required: four of the five specs list them in their payload block.
+// planner.md alone hid them in prose above the block, so its first real run wrote the block
+// and nothing else, and its handoff was rejected on a key the JSON never showed. AC-P0-4 now
+// compares key-by-key against the block, which is what caught that spec as the outlier.
 const COMMON_HANDOFF_REQUIRED = ['agent', 'ts', 'status', 'certainty', 'log_path'];
 const COMMON_HANDOFF_CONDITIONAL = ['escalate', 'escalate_to', 'escalate_reason'];
 const COMMON_HANDOFF_ENUMS = {
@@ -235,6 +240,9 @@ export const HANDOFF = {
   [STAGES.PLANNER]: {
     required: [...COMMON_HANDOFF_REQUIRED],
     optional: [...COMMON_HANDOFF_CONDITIONAL, 'source_doc'],
+    // Sent by the spec, read by no one: the driver already knows where plan.md goes, and
+    // R-P2-1 takes the plan's contents from the file rather than from a payload path.
+    ignored: ['plan_path'],
     enums: { ...COMMON_HANDOFF_ENUMS },
   },
   [STAGES.CODER]: {
@@ -272,6 +280,10 @@ export const HANDOFF = {
       'log_path',
     ],
     optional: [],
+    // AGENTS: both are spelled `… | null` in the spec — a run with no source document, or one
+    // whose project keeps no archive, answers with null legitimately. Requiring a value there
+    // would reject an honest docs-writer handoff, which is the same mistake `ts` was.
+    nullable: ['design_doc', 'design_doc_archived'],
     enums: {
       // AGENTS: docs-writer front-matter is fixed at "status": "done".
       status: [STATUS.DONE],
@@ -504,6 +516,15 @@ export const AUTO_FIELDS = { CHOICE: 'choice', REASON: 'reason', SEND_BACK: 'sen
 // MODE because resuming is both the verb you call and the way a run was entered.
 export const VERB = { START: 'start', NEXT: 'next', RESUME: 'resume', STATUS: 'status', DOCTOR: 'doctor' };
 
+// DRIVER: the verbs a host may call. `resume` is a mode and a trail value, not a verb —
+// continuing a run is `next --run <dir>`, so a host that called `resume` would be told the
+// truth rather than quietly routed.
+//
+// R-P5-1: this is also the list both executor templates must document. A verb added here and
+// explained for one host only is the AC-P5-1 failure: the other host's model cannot call what
+// its template never mentions.
+export const CALLABLE_VERBS = [VERB.START, VERB.NEXT, VERB.STATUS, VERB.DOCTOR];
+
 // DRIVER: R-P3-9 — a trail line that is not an action. `resumed` marks where a
 // resume picked the run up, written before the line for what it answered with.
 export const TRAIL_EVENT = { RESUMED: 'resumed' };
@@ -580,6 +601,12 @@ export const REVIEW = {
   ISSUES_FOUND: 'issues-found',
   PER_FILE: 'per-file',
   NEEDS_DEEPER_LOOK: 'needs-deeper-look',
+  // AGENTS: qa-reviewer.md's per-file block. `status` says whether this file has a
+  // problem; `issues` is where the problem is written out and is omitted when the file is
+  // clean; `notes for test-writer` is always present and is coverage advice, not a finding.
+  STATUS: 'status',
+  ISSUES: 'issues',
+  NOTES: 'notes for test-writer',
 };
 
 // SC-docs-3: the audit log's own sections (agents/docs-writer.md Part D).

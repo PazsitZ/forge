@@ -31,16 +31,59 @@ function git(args) {
 
 // ---- AC-P0-1 --------------------------------------------------------------
 
+// AC-P5-4 retires "dispatcher" from the live agent specs, so "byte-identical to master" is
+// now "identical except the edits P5 declares". Both halves are still enforced: no other file
+// may drift, and a changed line may only be one of the two edits below — an agent spec whose
+// routing prose was rewritten under cover of a rename is the failure this catches.
+//   1. word sweep — "dispatcher" names a component that no longer exists, so the word may
+//      change while the instruction may not;
+//   2. planner.md moving `agent` and `ts` from prose into its handoff-payload block, as its
+//      four sibling specs already do. The driver required both keys all along; only the
+//      planner's JSON hid them, and the first real pi run wrote the block verbatim and had
+//      its handoff rejected for a key the block never showed.
+const P5_WORD_SWEEP = /^agents\/(coder|planner|qa-reviewer|test-writer)\.md$/;
+const P5_ADDED_PAYLOAD_KEYS = new Set(['  "agent": "planner",', '  "ts": "{ISO-timestamp}",']);
+
+function p5AgentEditAllowed(file, oldLine, newLine) {
+  if (oldLine.includes('dispatcher') && /\bdriver\b/.test(newLine)) return true;
+  if (file !== 'agents/planner.md') return false;
+  // The prose that used to carry the two keys, and the trimmed line that replaced it.
+  if (oldLine.includes('`, then `---`, then:') && newLine === '`---`, then:') return true;
+  return (
+    oldLine.includes('handoff-payload` JSON below plus') &&
+    newLine.includes('handoff-payload` JSON below')
+  );
+}
+
 function p0_agents_match_master() {
   const changed = git(['diff', '--name-only', 'master', '--', 'agents/']);
   if (changed === null) return; // cannot check without a master ref
   const list = changed.split('\n').filter(Boolean);
-  const unexpected = list.filter((f) => f !== 'agents/dispatcher.md');
+  const unexpected = list.filter((f) => f !== 'agents/dispatcher.md' && !P5_WORD_SWEEP.test(f));
   assert.deepEqual(
     unexpected,
     [],
-    `agents/ must be byte-identical to master apart from the dispatcher deletion; changed: ${unexpected.join(', ')}`
+    `agents/ must be byte-identical to master apart from the dispatcher deletion and the P5 word sweep; changed: ${unexpected.join(', ')}`
   );
+
+  for (const file of list.filter((f) => P5_WORD_SWEEP.test(f))) {
+    const before = git(['show', `master:${file}`]);
+    if (before === null) continue;
+    const oldLines = before.split('\n');
+    // Set the two payload keys aside so the rest can be compared line by line.
+    const newLines = fs
+      .readFileSync(path.join(ROOT, file), 'utf8')
+      .split('\n')
+      .filter((l) => !(file === 'agents/planner.md' && P5_ADDED_PAYLOAD_KEYS.has(l)));
+    assert.equal(newLines.length, oldLines.length, `${file}: the P5 edits must not add or drop instructions`);
+    oldLines.forEach((line, i) => {
+      if (line === newLines[i]) return;
+      assert.ok(
+        p5AgentEditAllowed(file, line, newLines[i]),
+        `${file}:${i + 1} changed in a way P5 did not declare:\n  ${line}\n  -> ${newLines[i]}`
+      );
+    });
+  }
 }
 
 // ---- AC-P0-2 --------------------------------------------------------------
@@ -123,6 +166,21 @@ function p0_contract_single_source() {
 
 // ---- AC-P0-4 --------------------------------------------------------------
 
+// The JSON keys in the agent spec's *file* block — the authoritative list of what that stage
+// writes into its handoff. Anchored on "Part 1 — JSON front-matter" (four specs) or
+// "## handoff-payload" (planner.md), because each spec also carries a second, response-shaped
+// block later under "Response to orchestrator" that the driver never reads and that omits the
+// identity keys — anchoring on the wrong one would bless the wrong field set.
+// Keys only: the spec's values are prose like "done | escalate", not JSON.
+function specPayloadFields(stage) {
+  const doc = fs.readFileSync(path.join(ROOT, 'agents', `${stage}.md`), 'utf8');
+  const anchor = doc.search(/\*\*Part 1\b|^##\s*handoff-payload\b/m);
+  if (anchor === -1) return null;
+  const block = doc.slice(anchor).match(/```json\s*([\s\S]*?)```/);
+  if (!block) return null;
+  return new Set([...block[1].matchAll(/^\s*"([a-z_]+)"\s*:/gm)].map((m) => m[1]));
+}
+
 function p0_contract_agents() {
   for (const stage of C.STAGE_ORDER) {
     const spec = C.HANDOFF[stage];
@@ -131,12 +189,36 @@ function p0_contract_agents() {
     assert.ok(fs.existsSync(docPath), `contract declares stage "${stage}" but agents/${stage}.md does not exist`);
     const doc = fs.readFileSync(docPath, 'utf8');
 
-    const fields = [...spec.required, ...(spec.optional || [])];
-    const undocumented = fields.filter((f) => !doc.includes(f));
+    // Compare against the field names in the spec's handoff-payload block, not against the
+    // whole document: `doc.includes('ts')` matched "tests" and let a contract field that no
+    // agent was ever told to write pass for two phases (see P5's first real pi run).
+    const declared = new Set([...spec.required, ...(spec.optional || [])]);
+    const sentBySpec = specPayloadFields(stage);
+    assert.ok(sentBySpec, `agents/${stage}.md has no "## handoff-payload" JSON block to check the contract against`);
+
+    const invented = [...declared].filter((f) => !sentBySpec.has(f));
     assert.deepEqual(
-      undocumented,
+      invented,
       [],
-      `agents/${stage}.md never mentions field(s) the contract declares: ${undocumented.join(', ')} — either the agent spec changed or the contract invented a field`
+      `agents/${stage}.md never puts field(s) the contract requires in its payload: ${invented.join(', ')} — either the spec changed or the contract invented a field`
+    );
+
+    const unexpected = [...sentBySpec].filter(
+      (f) => !declared.has(f) && !(spec.ignored || []).includes(f)
+    );
+    assert.deepEqual(
+      unexpected,
+      [],
+      `agents/${stage}.md sends field(s) the contract knows nothing about: ${unexpected.join(', ')} — declare them (in required/optional, or in "ignored" if nothing reads them)`
+    );
+
+    // Contract metadata must point at real payload keys, or "ignored" becomes a place to hide
+    // a field the spec stopped writing.
+    const staleMeta = [...(spec.ignored || []), ...(spec.nullable || [])].filter((f) => !sentBySpec.has(f));
+    assert.deepEqual(
+      staleMeta,
+      [],
+      `HANDOFF[${stage}] carries ignored/nullable entries no longer in agents/${stage}.md's payload: ${staleMeta.join(', ')}`
     );
 
     const sections = Object.values(C.SECTIONS[stage] || {});

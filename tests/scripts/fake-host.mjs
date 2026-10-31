@@ -281,8 +281,10 @@ export function normalize(value, ctx) {
  *
  * @returns {{steps: object[], transcript: string, runDir: string|null, error: string|null}}
  */
-export function runScenario(script, { args = 'build a widget', policy = null, env = undefined } = {}) {
-  const cwd = hostCwd();
+export function runScenario(script, { args = 'build a widget', policy = null, env = undefined, cwd: cwdOverride = undefined } = {}) {
+  // A run inside the repository is its own kind of test (AC-P5-6: does the pipeline leave
+  // anything untracked behind it?), so the host directory is overridable. Nothing else changes.
+  const cwd = cwdOverride || hostCwd();
   const started = startRun(cwd, args, policy ? ['--policy', policy] : [], env);
   const steps = [{ call: 'start', args, policy: policy || null, status: started.res.status, action: started.res.json }];
   const ctx = { runDir: started.runDir, ts: started.ts };

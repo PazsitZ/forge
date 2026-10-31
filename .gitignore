@@ -1,7 +1,9 @@
 .claude
-/docs/changes/
-/docs/lessons/
-/docs/todo/
-/docs/workflow/
 __pycache__/
-assets/pipeline.py
+
+# Run artifacts and nightly logs are machine output, not documentation, so they stay out of
+# git. Everything else under `docs/` is versioned: an ignored document is a document that can
+# vanish without ever existing in a git object (see docs/lessons/2026-08-06-gitignored-docs-
+# swallow-shipped-examples.md, and the P5 phase hazard about the lost docs/todo.md entries).
+/docs/workflow/
+/docs/nightly/

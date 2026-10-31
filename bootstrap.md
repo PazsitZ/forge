@@ -8,7 +8,8 @@ then search-replace across all agent files.
 
 ## Project-level placeholders
 
-These tokens appear in the agent, command and driver files as `{name}`. They represent
+These tokens appear in the agent, command and driver files wrapped in braces, `{docs-dir}` and
+`{workflow-dir}` among them. They represent
 project-specific concepts that must be resolved once at bootstrap time. For each one: decide
 the value, replace it in every file that references it, and document it in `CLAUDE.md`.
 
@@ -168,7 +169,10 @@ the driver resolves its siblings at runtime, so a partial copy fails at the firs
 |---|---|---|
 | `scripts/forge-driver.mjs` | yes | Entry point. `{driver-script}` points here. Parses argv, dispatches, prints one JSON action. |
 | `scripts/forge/` | yes | The modules the entry imports: `contract.mjs` (pipeline vocabulary), `paths.mjs`, `config.mjs`, `doctor.mjs`, `util.mjs`, `state.mjs`, `handoff.mjs`, `render.mjs`, `gates.mjs`, `validators.mjs`, `ledger.mjs`, `log.mjs`, `policy-human.mjs`, `policy-auto.mjs`, `machine.mjs` (routing), `run.mjs` (verbs). Import by relative path — renaming or flattening this directory breaks the driver at import time. |
-| `scripts/prompts/` | yes | The 12 per-stage prompt templates the driver renders. |
+| `scripts/prompts/` | yes | The 12 per-stage prompt templates the driver renders, including `scripts/prompts/executors/` — one host contract per host (`claude.md`, `pi.md`), the file a host reads first. |
+| `agents/` | yes | The stage definitions the driver can name: `planner`, `coder`, `qa-reviewer`, `test-writer`, `docs-writer`, and the read-only `researcher`. Copy them where your host looks (`.claude/agents/` for Claude Code, `.pi/agents/` for pi). A dispatch answering "unknown agent" means this copy never happened — the driver names stages, it does not define them. |
+| `commands/` | yes | `commands/forge.md`, the `/forge` entry point. It is a thin loader: it hands the host the executor template and stays out of the run. |
+| `skills/` | yes | The skills a shipped prompt can point at, each at the exact path and case `skills/<name>/SKILL.md`: `skills/design-doc/SKILL.md`, `skills/interview-me/SKILL.md`, `skills/curate-learnings/SKILL.md`, `skills/explore-space/SKILL.md`. A host with no skill tool reads the file and follows it, so the path *is* the contract — copy the whole tree rather than the two that look important. |
 | `scripts/forge.json` | yes | Configuration: where the directories are, and how many times a stage may be sent back. See [Configuration](#configuration) below. |
 | `hooks/tool_guard.py` | only for unattended runs | The `PreToolUse` guard `scripts/nightly/nightly-settings.json` names. If nightly runs without it, nothing stops a model from deleting the tree. |
 
@@ -178,6 +182,10 @@ same one):
 ```bash
 cp -R <source>/scripts/forge-driver.mjs <source>/scripts/forge <source>/scripts/prompts <source>/scripts/forge.json <target>/scripts/
 cp -R <source>/hooks <target>/hooks   # unattended runs only
+
+# Host-side. `<host-dir>` is where your host reads agents, commands and skills:
+# `.claude/` for Claude Code, `.pi/` for pi.
+cp -R <source>/agents <source>/commands <source>/skills <host-dir>/
 ```
 
 Verify the install with the driver's own health check, which exits non-zero on a partial
@@ -273,7 +281,7 @@ Typical session with an LLM:
    - `n/a` — if the concept doesn't apply to your project
 
 3. **Have the LLM apply the values:**
-   Ask: *"Now search-replace every `{placeholder}` across all files under `.claude/` —
+   Ask: *"Now search-replace every brace-wrapped placeholder across all files under `.claude/` —
    including `agents/`, `commands/` and `scripts/` (the driver and its prompt templates carry
    the same tokens) — with the value I gave you. For any `n/a`, remove the corresponding
    bullet or section from the relevant files."*

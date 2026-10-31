@@ -129,14 +129,20 @@ function sendBackOrAbort(d, why) {
 // AC-P4-5: name the gate, the artifact a person would read, and why the run
 // stopped. An abort that says only "auto policy aborted" is the failure mode this
 // whole rewrite exists to remove.
+//
+// `abort: true` says the policy is ending the run, not picking a gate option. Without it the
+// machine ran this answer through the same membership test it uses for gate labels and reported
+// an abstention as an invalid choice, on top of this reason — two sentences arguing with each
+// other in the one line the morning report shows.
 function cannotAnswer(d) {
   const parts = [`auto policy has no rule for gate "${d?.id || 'unknown'}" — stopping rather than guessing`];
-  if (d?.artifact) parts.push(`read ${d.artifact}`);
   if (d?.stage) parts.push(`stage ${d.stage}`);
+  if (d?.artifact) parts.push(`read ${d.artifact}`);
   if (d?.defects?.length) parts.push(`defects: ${quoteList(d.defects)}`);
   else if (d?.digest?.length) parts.push(`gate digest: ${quoteList(d.digest)}`);
-  else parts.push('the option set includes a decision only a person can make');
-  return { choice: OPTION.ABORT, reason: parts.join('; ') };
+  if (d?.options?.length) parts.push(`the answer had to be one of: ${d.options.join(' | ')}`);
+  parts.push('the run directory is intact — this gate needs a person, not a default');
+  return { choice: OPTION.ABORT, abort: true, reason: parts.join('; ') };
 }
 
 function quoteList(items) {

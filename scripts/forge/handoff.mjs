@@ -142,11 +142,18 @@ export function validateHandoff(payload, stage) {
     defects.push(`handoff was written by "${payload.agent}" but read for stage "${stage}"`);
   }
 
+  const nullable = spec.nullable || [];
   for (const field of spec.required) {
     // `certainty` is listed as required by the contract but handled below: an
     // absent one is normalised to unsure rather than rejected (R-P1-2), so the
     // generic presence check must not fire for it.
-    if (field === 'agent' || field === 'certainty') continue;
+    if (field === 'certainty') continue;
+    // A field the spec writes as `… | null` answers "there is none" with null, and that is
+    // present. Only an absent key is missing there.
+    if (nullable.includes(field)) {
+      if (payload[field] === undefined) defects.push(`missing required field "${field}" (null is an acceptable value)`);
+      continue;
+    }
     if (payload[field] === undefined || payload[field] === null || payload[field] === '') {
       defects.push(`missing required field "${field}"`);
     }

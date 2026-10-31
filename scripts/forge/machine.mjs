@@ -132,6 +132,9 @@ export function gateDescriptor(state, gateName, action) {
     run_dir: state.run_dir,
     artifact: action?.present_first?.path || (gate.artifact ? path.join(state.run_dir, gate.artifact) : null),
     header: gate.header || null,
+    // A policy that has no rule still has to say what it could not choose between, or its
+    // abort reads like a stack trace to the person who has to finish the run.
+    options: gate.options || [],
     question: action?.question || null,
     digest: action?.digest ? [...action.digest] : [],
     certaintyOverride: Boolean(action?.certainty_override),
@@ -213,6 +216,14 @@ function resolveWith(state, gateName, action, policy) {
   // "the last branch", which is usually Abort, so an invented label would end a run
   // nobody chose to end.
   const options = GATES[gateName]?.options || [];
+  // `abort: true` is the policy saying "I have no rule here, end the run" (R-P4-5) rather
+  // than naming a gate option. Aborting is a verb the policy is allowed to choose, so it must
+  // not be run through the option membership test below — doing that made the driver report
+  // its own abstention as a contradiction: "answered coder_unsure with \"Abort\", which is not
+  // one of its options … auto policy has no rule for gate coder_unsure".
+  if (resolution.abort) {
+    return { action: ACTIONS.ABORT, reason: resolution.reason };
+  }
   const decided = options.includes(option)
     ? GATE_HANDLERS[gateName](state, option, autoFollowUp(gateName, resolution))
     : {

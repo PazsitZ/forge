@@ -91,7 +91,11 @@ function verdictOf(cell) {
   return null;
 }
 
-const stripMd = (s) => s.replace(/[*`_]/g, '').trim();
+// Strip markup, not identifiers: backticks and wrapping asterisks go, underscores stay,
+// because our symbols and paths are full of them (`most_common_word`, `docs-updates.md`).
+// Dropping `_` made every validator message read as a typo — "Reachability row for
+// "mostcommonword"" — which is the sentence a human or a fix-prompt has to act on.
+const stripMd = (s) => s.replace(/`/g, '').replace(/^\*+|\*+$/g, '').trim();
 
 // ---- SC-planner-1..6 ------------------------------------------------------
 
@@ -252,6 +256,61 @@ export function validateCoder(runDir) {
 
 // ---- SC-qa-1..4 -----------------------------------------------------------
 
+// Bullets that carry a line reference — the loose reading, used only as a fallback below.
+function scanLineReferenceBullets(text) {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^[-*]\s+L?\d+/.test(line) || /^[-*]\s+.*\w[\w./-]*:\d+/.test(line));
+}
+
+/**
+ * The findings a review actually declared: bullets inside a `**issues**` block of a `### path`
+ * section whose `status:` is not clean (agents/qa-reviewer.md).
+ *
+ * A bullet with a line reference in it is not a finding. Every per-file section carries
+ * `**notes for test-writer**`, always, and those notes quote code by path and line by design.
+ * Reading them as findings turned a review verdict of `overall: clean` into "3 finding(s)
+ * open" in P5's first real pi run, which sent test-file work back to a coder whose spec
+ * forbids editing `tests/`, which came back as `files_touched: []`, which the coder validator
+ * then reported as a coder that did nothing. Three honest components, one wrong premise.
+ *
+ * A review that says `issues-found` is never read as having nothing to fix: when no section
+ * declares a bullet, the loose scan runs instead, because under-reporting is the dangerous
+ * direction.
+ */
+function declaredIssues(text, overall) {
+  const issuesMark = `**${REVIEW.ISSUES}**`.toLowerCase();
+  const sections = [];
+  let current = null;
+  let inIssues = false;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    const file = line.match(/^###\s+(\S+)/);
+    if (file) {
+      current = { file: file[1], hasIssues: false, bullets: [] };
+      sections.push(current);
+      inIssues = false;
+      continue;
+    }
+    if (/^##\s+/.test(line)) { current = null; inIssues = false; continue; }
+    if (!current) continue;
+    const status = line.match(new RegExp(`^${REVIEW.STATUS}\s*:\s*(.+)$`, 'i'));
+    if (status) {
+      current.hasIssues = status[1].trim().toLowerCase() !== REVIEW.CLEAN;
+      inIssues = false;
+      continue;
+    }
+    if (line.startsWith('**')) { inIssues = line.toLowerCase().startsWith(issuesMark); continue; }
+    if (inIssues && /^[-*]\s+\S/.test(line)) current.bullets.push(line);
+  }
+  const flagged = sections.filter((s) => s.hasIssues);
+  const lines = flagged.flatMap((s) => s.bullets);
+  const silent = flagged.filter((s) => s.bullets.length === 0).map((s) => s.file);
+  if (lines.length || overall !== REVIEW.ISSUES_FOUND) return { lines, silent };
+  return { lines: scanLineReferenceBullets(text), silent };
+}
+
 /**
  * `agents/qa-reviewer.md` writes `## summary` with `overall: clean|issues-found`
  * and a `## per-file` block of `### path` entries. The plan index calls that
@@ -273,13 +332,14 @@ export function validateReview(runDir) {
     problems.push(`review-findings.md '## ${REVIEW.SUMMARY}' states no ${REVIEW.OVERALL} verdict (${REVIEW.CLEAN} | ${REVIEW.ISSUES_FOUND})`);
   }
 
-  // Findings are the `**issues**` bullets that carry a line reference, which is
-  // what makes one actionable rather than a mood.
-  const issueLines = findings
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => /^[-*]\s+L?\d+/.test(line) || /^[-*]\s+.*\w[\w./-]*:\d+/.test(line));
+  const { lines: issueLines, silent } = declaredIssues(findings, overall);
   const reviewedFiles = (findings.match(/^###\s+\S+/gm) || []).length;
+
+  // A file can only be sent back for an issue that is written out. `status: issues` with an
+  // empty `**issues**` block is the reviewer asserting a problem it cannot describe.
+  for (const file of silent) {
+    problems.push(`review-findings.md states ${REVIEW.STATUS}: ${REVIEW.ISSUES} for ${file} but lists no ${REVIEW.ISSUES} bullet — say what to change, with a line`);
+  }
 
   // SC-qa-2: something was found, or the review says clean and shows its work.
   if (overall === REVIEW.ISSUES_FOUND && issueLines.length === 0) {

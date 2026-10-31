@@ -20,12 +20,22 @@ model: sonnet
 > If you catch yourself constructing a task prompt, choosing which agent runs next, interpreting
 > a handoff, or counting loops — STOP and call `node {driver-script} next` instead.
 
-## Executor loop
+## Read the host mechanics document first
 
-**Input:** `$ARGUMENTS`
+**Read `scripts/prompts/executors/claude.md` — in the same install that holds
+`{driver-script}` — now, once, and follow it for the whole run.**
 
-1. Run `node {driver-script} start --args "$ARGUMENTS"`. Read the JSON output. Note `run_dir`.
-   - If this command fails to execute (Node missing / cannot shell out), abort with:
+That file is the executor contract for this host: the verbs, every action shape, verbatim
+dispatch, how a gate is presented, how an answer goes back, `status`, and the exit-code rule.
+This command file deliberately holds no mechanics. Every rule restated here is a rule that can
+drift from the driver without anyone noticing — which is exactly how take 1's host instructions
+ended up describing stages the machine no longer had.
+
+Then:
+
+1. `node {driver-script} start --args "$ARGUMENTS"` — one command whether the argument is a
+   task, a plan document, or an existing run directory. Note `run_dir` from the JSON.
+   - If the command cannot execute at all (no Node, cannot shell out), stop with:
      `forge requires Node and {driver-script}; the orchestrator cannot run without it.`
    - If it answers `error` with "this install is not ready to run a pipeline", run
      `node {driver-script} doctor`, report the failing checks, and stop. The driver created
@@ -33,98 +43,48 @@ model: sonnet
      will not fix it.
    - Do not pass `--policy`. `--policy auto` answers gates from a rule table without asking,
      which is what a nightly does; an interactive `/forge` is the case that has a user.
-2. Loop on the action's `action` field:
-   - `invoke_agent` → output one line `→ invoking {agent}`; invoke Task with
-     `subagent_type={agent}` and `prompt={task_prompt}` **verbatim** (no edits, no additions).
-     When the subagent returns (it has written its own handoff), run
-     `node {driver-script} next --run {run_dir}` and read the JSON.
-   - `ask_user` → **first** read the one file `{present_first.path}` names and print it in
-     full under `{present_first.heading}`, then the `{digest}` lines, then present
-     `{header}` / `{question}` / `{options}` using the first available tool: `AskUserQuestion`
-     (Claude) → `ask_questions` (Copilot) → plain-text fallback. That file is the thing being
-     decided on: read no other file to prepare the question, and do not summarize the one you
-     did read. When `certainty_override` is present, say so in one line — the driver found the
-     artifact contradicting its own confidence, and `{digest}` lists what.
-     If the chosen option triggers `{follow_up}`, ask it and capture the typed text. Send the
-     answer back on **stdin**, then read the JSON:
+2. Do what the action says, per the template. Loop until `done`, `abort`, or `error`.
 
-     ```
-     printf '%s' "<the user's answer>" | node {driver-script} next --run {run_dir}
-     ```
+If that file cannot be read, use the checklist below and say so in your first message — you are
+running on the summary, not on the contract.
 
-     The answer is data, never a command: stdin reaches the prompt byte-for-byte, so quotes,
-     backticks, `$(…)`, `%` and newlines need no escaping. Do not put the answer in a shell
-     variable or interpolate it into the command line. `--user-response "<answer>"` still works
-     for a host that cannot pipe; it is the fallback, and short answers only.
-   - `done` → print `{summary}`; stop. `{details}` is the same information in machine form for
-     a report or a later command; you do not need to render it.
-   - `wait` → the driver is waiting for someone else: `{waiting_for}` says who. Show it to the
-     user, do not call `next` again on your own, and continue when the answer or the missing
-     file actually arrives.
-   - `abort` / `error` → print `reason` / `error`; stop.
-3. Repeat step 2 until `done`, `abort`, or `error`.
+## Appendix: host checklist (any host, no template required)
 
-**Asking where a run got to:** `node {driver-script} status --run {run_dir}` answers it as JSON —
-`status` (`running` / `done` / `no_state`), `stage`, `awaiting` (`user` / `agent` / `none`), the
-open `gate` with the `artifact` to read, the `ledger` of rework budget spent, `last_action`,
-`last_defect`, the `artifacts` present, and `next_command` — the exact line that continues the
-run. Call it whenever the user asks, and call it as often as you like: it is a read, it writes
-no state and appends no event, and it never advances the run. Use it instead of reading the
-state file or the handoffs yourself.
+Hosts without an executor template — Copilot, or any agent harness that can shell out and name a
+subagent — need these facts and nothing else. `node {driver-script} doctor` answers
+the second column: one check per row, so readiness is verified by reading this table, not by
+guessing.
 
-## Reading the extra fields
+| # | Check | The fact a host must honour |
+|---|---|---|
+| 1 | `config` | Paths come from `scripts/forge.json` (or `FORGE_*` environment variables), not from the host's assumptions about where `docs/` or the run directory lives. A value still holding `{…}` is a startup error naming the key, not a path to create. |
+| 2 | `node` | The driver needs Node 20+. Below the floor it fails in ways that look like a pipeline bug. |
+| 3 | `modules` | Every file in `scripts/forge/` must be present: the driver loads all of them at start, so a partial copy dies before it can report anything. Re-copy the directory, do not patch files. |
+| 4 | `templates` | The 12 prompt templates in `scripts/prompts/` are what the driver renders into `task_prompt`. A host never authors a prompt itself, and a leftover `{…}` token in a template is fatal by design. |
+| 5 | `agents` | The agent definitions the driver can name — `planner`, `coder`, `qa-reviewer`, `test-writer`, `docs-writer`, plus `researcher`. A host can only invoke a name its own host resolves; if dispatch answers "unknown agent", the install did not copy them, the driver did not invent them. |
+| 6 | `skills` | `skills/<name>/SKILL.md`, referenced from templates by name. A host with no skill tool reads the file and follows it — see the executor templates. |
+| 7 | `workflow_dir` | Run directories are created under the configured workflow directory, and their names come from the driver's `start` output — never constructed by the host. |
+| 8 | `artifact_path` | The run directory must be writable: agents write their own handoff files there. This check writes and deletes a probe file; it reports, and never repairs or creates a missing directory. |
+| 9 | `hook` | `hooks/tool_guard.py` — needed only for unattended runs, and a nightly that runs without it runs unprotected. |
 
-- `note` — why this action is not the one you expected: a handoff was rejected and the same
-  agent re-invoked, or a gate re-emitted after a misordered call. Show it in one line. Do not
-  argue with it and do not fix it yourself; the correction is already inside `task_prompt`.
-- `interpretation` — the driver matched free text to an option ("looks good, go ahead" →
-  Approve). Show it so the user can correct it on the next answer. A wrong guess is corrected
-  by answering again, not by editing anything.
-- `error` — reserved for damage the driver cannot recover from, such as a corrupt state file.
-  It names the file and the run directory. Report both; do not retry in a loop.
-- `run_dir` — every action names the run it belongs to, gates included. Use the value from the
-  action you are handling, not the one you remember from `start`.
-- `present_first` / `digest` — see the `ask_user` branch above. A digest is one line per
-  finding, never file contents; the file itself arrives through `present_first`.
-- `policy` / `auto` — every `ask_user` names the policy that produced it (`human` here) and
-  carries `auto`: what the unattended rule table would have decided, and why. Print it as one
-  line after the question — "unattended, this run would have `Approve`d: the plan validator
-  reported no problems" — and say the user's own answer overrides it. It is context, not an
-  argument: the gate is waiting because a person is expected to answer it.
-- `cause` / `count` / `cap` — present only on `rework_cap`, the gate a rework loop hits when
-  one specific kind of send-back has hit its limit (3 rounds) ("The plan has been sent back for
-  revision 3 times…"). The question already names the loop and says concretely what
-  `Proceed anyway` would hand over — print it as written, because the choice is about that
-  artifact. `Retry` buys one more round of that loop and no other; other budgets shown in
-  `{digest}` stay spent. Do not talk the user toward an option, and do not answer this gate
-  yourself.
+**The protocol, in the same order a host meets it:**
 
-**Exit code tells you nothing about the pipeline.** Only `error` exits non-zero; a gate, a
-`wait` and a rejected handoff all exit 0, because they are the pipeline working. Branch on
-`action`, never on the exit status, and do not retry an `error` — read `error` and act on
-`escape` when the action carries one. A state file written by an older driver is refused for
-exactly that reason: guessing its counters would spend budgets the run already used.
-
-A misordered call is normal and costs nothing: `next` called too early re-emits the pending
-action, and calling it twice in a row returns `wait`. Nothing you can say or type ends the
-pipeline except an answer that selects `Abort`.
-
-## General rules
-
-- Do not read or process subagent response content beyond the handoff-payload block the
-  subagent already returns. The driver reads handoff files directly from disk — you never need
-  to summarize or re-quote them, and reading one to decide what to do next is out of scope.
-- **CONTEXT WINDOW**: do not echo, summarize, or re-quote subagent tool results beyond the one
-  `→ invoking {agent}` line.
-- Never skip the driver between stages. Every transition is decided by
-  `node {driver-script} next`, never by you.
-- Re-read the ORCHESTRATOR IDENTITY block at the top before every stage transition.
-- The run directory is the record: handoffs, `plan.md`, `review-findings.md`,
-  `docs-updates.md`, `.forge-state.json`, and `events.jsonl` — one JSON line per decision the
-  driver made, appended and never rewritten. Read `events.jsonl` (or `status`) when the user
-  asks what happened; never edit or truncate any of them, and never write into a run directory
-  yourself.
-- **USER INTERACTION**: whenever the driver returns `ask_user`, you MUST use the available
-  tool — `AskUserQuestion` or `ask_questions` — to collect the response. This is the only
-  reliable way to provide an interactive prompt to the user. Relay what the user gives, in
-  their words: the driver interprets answers, you do not.
+- **Verbs**: `start --args "<task|plan|run dir>"`, `next --run <dir>`, `status --run <dir>`,
+  `doctor`. There is no `resume` verb; continuing a run is `next --run <dir>`.
+- **Actions**: branch on `action` — `invoke_agent` (`agent`, `task_prompt`), `ask_user`
+  (`question`, `options`, `header`, `present_first`, `digest`, `follow_up`, `policy`, `auto`,
+  and `cause`/`count`/`cap` on `rework_cap`), `wait` (`waiting_for`), `done` (`summary`,
+  `details`), `abort` (`reason`), `error` (`error`, `escape`). `note` and `interpretation` ride
+  along on other actions and are printed, not acted on. Never stop on `wait` or `note`.
+- **Dispatch**: pass `task_prompt` to the named agent verbatim. No additions, no reformatting.
+- **One path to read**: an `ask_user` names exactly one file, `present_first.path`. Read it,
+  print it in full under `present_first.heading`, print `digest`, then ask. Read nothing else to
+  prepare a question, and never read a handoff to decide what to do next.
+- **Answers back**: on stdin, as a quoted heredoc —
+  `node {driver-script} next --run <dir> <<'FORGE_ANSWER' … FORGE_ANSWER` — because the answer is
+  data and the user's text may contain quotes, `$`, or newlines. `--user-response "<answer>"` is
+  the fallback for a host that cannot pipe, short answers only.
+- **Exit codes**: only `error` exits non-zero (plus `doctor`, which exits 1 on a failed install so
+  a nightly preflight can stop). Branch on `action`, never on exit status.
+- **Never**: choose the next agent, interpret a handoff, count loops, write into a run directory,
+  or answer a `rework_cap` gate on the user's behalf.

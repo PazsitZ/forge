@@ -1,6 +1,6 @@
 ---
-status: in-progress
-date: 2026-10-30
+status: in-progress   # P0–P5 all green on the branch; pending merge to master
+date: 2026-10-31
 tags: [tracker, workflow, orchestrator, forge-driver]
 source_doc: docs/todo/forge-driver-v2-plan.md
 ---
@@ -27,18 +27,26 @@ to `master` only when **all** its ACs are green.
 | decision trail + `status` | **done** (P3) — `events.jsonl` via the single `log.emit()` door; `status --run DIR` reads without advancing |
 | `scripts/forge.json` | **done** (P4) — six paths + `maxRework`, sourced per key |
 | `tests/scripts/fake-host.mjs` harness | **done** — plus `record-golden.mjs` and 7 golden transcripts; passes `--policy` and `FORGE_*` through the real CLI |
-| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **landed** — phases 0–4 implemented (8 + 14 + 18 + 11 + 12 scenarios), phase 5 a skipped stub carrying its list |
+| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **landed** — all six phases implemented, 73 scenarios (8 + 14 + 18 + 11 + 13 + 9), none skipped |
+| host contracts | **done** (P5) — `scripts/prompts/executors/{claude,pi}.md`; `commands/forge.md` is a thin loader; `CALLABLE_VERBS` single-sources the CLI |
+| second-host proof | **done** (P5) — one unattended pi run to `done`, committed redacted at `examples/workflow/run-20261031-125958/` |
+| repository hygiene | **done** (P5) — `.gitignore` narrowed to four entries; `assets/pipeline.py`, the pi guide, `examples/` tracked; diagrams regenerate byte-identical |
 | `hooks/tool_guard.py` | **done** (P4) — tracked, referenced by `nightly-settings.json`, copied by `bootstrap.md`, checked by `doctor` |
 | branch vs `master` | **rebased onto `dfe0b41`** (master tip, incl. explore-space skill) — step 0 done |
 
-**Current position: P4 complete — gates have a policy, paths have a source, installs have a health
-check, and the nightly executes the driver instead of competing with it. Only P5 (second host +
-hygiene) is open.**
-60 / 69 ACs met (P0-1..8, P1-1..14, P2-1..15, P3-1..11, P4-1..12 — AC-P0-8 closed when `forge.json`
-arrived in P4). Acceptance scenarios: 63 implemented across phases 0–4 (8 + 14 + 18 + 11 + 12), 9
-landed skipped for P5 per R-P0-6.
-Suite: 146 pass / 9 skipped / 0 fail (155 total). Legacy 75/75, contract 8/8, goldens re-baselined
-once for P4 (gate actions carry `policy` and the `auto` preview); `ideal.jsonl` unchanged since.
+**Current position: P5 complete — every phase is green and the neutrality claim has a run behind it.
+Nothing is left in the v2 plan; what is left is a merge to `master` and one open defect (D3, findings
+naming only test files route to the coder).**
+69 / 69 ACs met (P0-1..8, P1-1..14, P2-1..15, P3-1..11, P4-1..12, P5-1..9 — AC-P0-8 closed when
+`forge.json` arrived in P4). Acceptance scenarios: 73 across phases 0–5 (8 + 14 + 18 + 11 + 13 + 9),
+all running.
+Suite: 156 pass / 0 skipped / 0 fail. Legacy 75/75, contract 8/8, goldens re-baselined for P4 and again
+for P5 (idea-first template wording).
+
+P5's live run found three defects the harness could not see, all fixed on this branch: a planner handoff
+example that violated the driver's own required-field contract, a clean review's test-writer notes being
+counted as open findings (**D2**), and a policy abstention being logged as an invented gate answer
+(**D1**). Rule taken from each is in `docs/lessons/`.
 
 ---
 
@@ -367,22 +375,51 @@ Changelog: `docs/changelog/20261031-forge-driver-v2-p4-unattended-config.md`
 
 **Phase gate:** all 12 green → merge. ✅ met 2026-10-31 (manual, harness-gated — not a `/forge` run).
 
-## P5 — second host + hygiene (vehicle: `/forge` run)
+## P5 — second host + hygiene (manual, plus one real host run)
 
-Goal: pi template, README/diagram/skills, `examples/`, `.gitignore`. Decisions: D12, D14.
-Closes: F13 remainder. Depends: P4.
+Goal: prove host neutrality on pi, make the documents describe the machine that shipped, track what
+the ship needs, keep one redacted example. Decisions: D12, D14. Closes: F13 remainder. Depends: P4.
+Implemented by hand like P0–P4 (it edits agent specs and validators), but its evidence includes a
+pipeline actually executing on a second host — see `examples/workflow/run-20261031-125958/`.
 
-- [ ] AC-P5-1 — two executor templates declare same verbs/actions/answer mechanics; a one-host-only action fails
-- [ ] AC-P5-2 — real pi run reaches `done` (or deliberate gate stop); transcript + run dir committed; actions match `contract.mjs`
-- [ ] AC-P5-3 — every verb/flag/placeholder in README, `forge.md`, `bootstrap.md` resolves vs `contract.mjs` / tree
-- [ ] AC-P5-4 — no tracked file outside `docs/changelog/` references `dispatcher`/`grill-me`/`forge-autopilot`/`gate.sh`/`{changelog-dir}`
-- [ ] AC-P5-5 — committed `assets/*.svg` byte-identical to fresh `assets/pipeline.py` render from `contract.mjs`; no dispatcher node
-- [ ] AC-P5-6 — after ideal harness run, `git status --porcelain docs/` empty; `docs/lessons/`, guide, `assets/` tracked
-- [ ] AC-P5-7 — exactly one tracked example run: `plan.md`, stage handoffs, `events.jsonl`, state `version:2`, no consumer paths
-- [ ] AC-P5-8 — every skill referenced exists at `skills/<name>/SKILL.md` (exact case); `bootstrap.md` installs it
-- [ ] AC-P5-9 — `forge.md` host checklist = one item per `doctor` check; `doctor --json` names each
+- [x] AC-P5-1 — `scripts/prompts/executors/claude.md` + `pi.md` declare the same `CALLABLE_VERBS`, the same action values and the same answer mechanics; the parity test fails on a one-host-only action
+- [x] AC-P5-2 — real pi run reached **`done`** (`--policy auto`, design-doc input): 7 driver calls, 3 auto gate decisions on the trail, every action value in `contract.mjs`; transcript + run directory committed, redacted
+- [x] AC-P5-3 — verbs, flags and placeholders in README / `forge.md` / `bootstrap.md` resolve against `contract.mjs` and the tree; prose that used braces as braces was rewritten, not exempted
+- [x] AC-P5-4 — no live surface names `dispatcher` / `grill-me` / `forge-autopilot` / `gate.sh` / the retired changelog placeholder. **Deviation:** exemptions widened to append-only history, four tests that name the dead on purpose, and one skill reference that narrates a rename — see below
+- [x] AC-P5-5 — `assets/pipeline.py` tracked; both SVGs regenerate byte-identical, no dispatcher node, labels asserted against `STAGES`. **Deviation:** the generator holds its own node table; the test is the link to the contract
+- [x] AC-P5-6 — a harness run **inside this repo** (`runScenario(..., {cwd})`) leaves `git status --porcelain docs/` empty; `docs/lessons/` (with its index complete), the pi guide and `assets/` are tracked
+- [x] AC-P5-7 — exactly one tracked example, with `plan.md`, five stage handoffs, `events.jsonl`, `review-findings.md`, state `version: 2`, `completed: true`; leak scan for `/home/`, `/tmp/`, `/Users/`, `C:\`, and consumer/model names finds nothing
+- [x] AC-P5-8 — all four shipped skills exist at `skills/<name>/SKILL.md` with exact case, are tracked, and are named in `bootstrap.md`'s install layout (which previously copied the driver but never the agents or skills)
+- [x] AC-P5-9 — `commands/forge.md` checklist has one row per `DOCTOR_CHECKS` entry. **Deviation:** `doctor --json` does not exist — JSON is the only output — so the test reads `doctor`'s checks
 
-**Phase gate:** all 9 green (run via `/forge`) → merge. Ship it.
+### Verification (2026-10-31)
+
+| Check | Result |
+| --- | --- |
+| `tests/scripts/acceptance/phase-5.test.mjs` | 9/9, zero skipped |
+| Full suite `node --test tests/scripts/*.test.mjs tests/scripts/acceptance/*.test.mjs` | 156 tests — 156 pass / 0 fail / 0 skipped |
+| Legacy `forge-driver.test.mjs` | 75/75 |
+| Contract consistency `contract.test.mjs` | 8/8 |
+| Phase 0 / 1 / 2 / 3 / 4 acceptance | 8 / 14 / 18 / 11 / 13, all pass |
+| Goldens | re-recorded once for the `interview-me` wording in the idea-first template; `ideal.jsonl` diff read line by line |
+| `python3 assets/pipeline.py` | both SVGs byte-identical to the committed pair |
+| `node scripts/forge-driver.mjs doctor` | `status: ok`, `failures: []`, exit 0 |
+| **live pi run** | `examples/workflow/run-20261031-125958` — planner, validator send-back, coder, qa-reviewer, test-writer, docs-writer, `done`; toy suite 4 → 12 tests passing |
+
+Two machine defects and one spec defect came out of the live run rather than out of the harness, and
+are fixed here: **D1** a policy abstention was reported as an invented gate answer; **D2** a clean
+review's test-writer notes were counted as open findings, bouncing test work to the coder.
+`agents/planner.md`'s handoff example omitted two required fields, so a planner following its own spec
+had its handoff rejected.
+
+**Open — D3:** findings naming only test files still route to the coder, which is barred from `tests/`.
+P5 changed what a finding *is*, not who receives one. Needs routing on the file class named, plus a
+ruling on whether a plan may authorise a coder to write a test. Recorded in the changelog.
+
+Run record: `docs/workflow/run-20261031-131619/work-log.md` ·
+Changelog: `docs/changelog/20261031-forge-driver-v2-p5-hosts-hygiene.md`
+
+**Phase gate:** all 9 green → merge. ✅ met 2026-10-31 (manual + one real pi run — not a `/forge` run).
 
 ---
 
@@ -415,8 +452,11 @@ Which phase retires which take-1 fault (F1–F18 from the design doc).
 
 - [x] Node floor — **20**, enforced by `doctor` (`NODE_FLOOR_MAJOR`) and recorded in `bootstrap.md`.
       It fails loudly at the check instead of failing mid-run in an older runtime.
-- [ ] pi's exact subagent dispatch payload (tool name, `agentScope` placement, who writes the
-      log) for the P5 pi template. Record in `docs/pi-agentic-pipeline-guide.md`.
+- [x] pi's exact subagent dispatch payload — **settled in P5 by running it**: the example extension's
+      `subagent` tool, `agentScope: "both"` because pipeline agents are project-level, `cwd` when the
+      session directory differs, task prompt verbatim, and the **agent** writes its own handoff — the
+      host only relays. Documented in `scripts/prompts/executors/pi.md` and
+      `docs/pi-agentic-pipeline-guide.md`. Nested children need concrete `provider/model` ids.
 - [x] `report.py` summary fields — settled in P4: it reads handoffs through
       `scripts/nightly/handoff_json.mjs` (the driver's own parser) and gate decisions from
       `events.jsonl`, so it no longer depends on any prose section a phase can rename.
@@ -424,8 +464,10 @@ Which phase retires which take-1 fault (F1–F18 from the design doc).
       survives a crash, unlike the shell log it replaces. Still to confirm from the first week of
       nightly usage: count `policy: auto` rework lines in `events.jsonl` and check the cap is not the
       reason stories abort.
-- [ ] Is `docs/workflow/run-20260723-135841/` usable as the `examples/` artifact, or must it be
-      re-recorded in P5 (it predates `events.jsonl`)?
+- [x] `docs/workflow/run-20260723-135841/` — **re-recorded.** It predates `events.jsonl`, state
+      versioning and the policy fields, so it could not show what the machine does now. It stays
+      where it is as history; the committed example is
+      `examples/workflow/run-20261031-125958/`, recorded on pi under `--policy auto`.
 
 ## Related
 

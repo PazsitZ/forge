@@ -1,0 +1,169 @@
+{
+  "ts": "20261031-125958",
+  "run_dir": "docs/workflow/run-20261031-125958",
+  "version": 2,
+  "created": "2026-10-31T11:59:58.793Z",
+  "mode": "doc-first",
+  "args": "docs/todo/summarize-design.md",
+  "current_stage": "docs-writer",
+  "awaiting": null,
+  "expected_handoff": null,
+  "ledger": {
+    "planner_revise": 1,
+    "planner_escalation": 0,
+    "coder_clarify": 0,
+    "coder_review_fix": 0,
+    "coder_user_fix": 0,
+    "coder_test_fix": 0
+  },
+  "rework_gate": null,
+  "policy": "auto",
+  "auto_sends": {
+    "plan_approval": 1
+  },
+  "verdicts": {
+    "planner": {
+      "ok": true,
+      "problems": [],
+      "findings": [],
+      "blocking": 0,
+      "blockingQuestions": [],
+      "overall": null,
+      "result": null
+    },
+    "coder": {
+      "ok": true,
+      "problems": [],
+      "findings": [],
+      "blocking": 0,
+      "blockingQuestions": [],
+      "overall": null,
+      "result": null
+    },
+    "qa-reviewer": {
+      "ok": true,
+      "problems": [],
+      "findings": [],
+      "blocking": 0,
+      "blockingQuestions": [],
+      "overall": "clean",
+      "result": null
+    },
+    "test-writer": {
+      "ok": true,
+      "problems": [],
+      "findings": [],
+      "blocking": 0,
+      "blockingQuestions": [],
+      "overall": null,
+      "result": "pass"
+    },
+    "docs-writer": {
+      "ok": true,
+      "problems": [],
+      "findings": [],
+      "blocking": 0,
+      "blockingQuestions": [],
+      "overall": null,
+      "result": null
+    }
+  },
+  "gate": null,
+  "after_planner": "gate",
+  "pending_template": "docs-writer.md",
+  "pending_vars": {},
+  "history": [
+    {
+      "stage": "planner",
+      "result": "done",
+      "at": "2026-10-31T12:01:49.280Z"
+    },
+    {
+      "stage": "planner",
+      "result": "done",
+      "at": "2026-10-31T12:03:43.189Z"
+    },
+    {
+      "stage": "coder",
+      "result": "done",
+      "at": "2026-10-31T12:04:47.288Z"
+    },
+    {
+      "stage": "qa-reviewer",
+      "result": "done",
+      "at": "2026-10-31T12:05:44.432Z"
+    },
+    {
+      "stage": "test-writer",
+      "result": "done",
+      "at": "2026-10-31T12:06:35.222Z"
+    },
+    {
+      "stage": "docs-writer",
+      "result": "done",
+      "at": "2026-10-31T12:09:53.382Z"
+    }
+  ],
+  "invocations": {
+    "planner": {
+      "fingerprint": "2772:c2df089589cf07ce",
+      "at": "2026-10-31T12:01:49.279Z"
+    },
+    "coder": {
+      "fingerprint": null,
+      "at": "2026-10-31T12:03:43.189Z"
+    },
+    "qa-reviewer": {
+      "fingerprint": null,
+      "at": "2026-10-31T12:04:47.288Z"
+    },
+    "test-writer": {
+      "fingerprint": null,
+      "at": "2026-10-31T12:05:44.431Z"
+    },
+    "docs-writer": {
+      "fingerprint": null,
+      "at": "2026-10-31T12:06:35.222Z"
+    }
+  },
+  "retries": {
+    "planner": 0,
+    "coder": 0,
+    "qa-reviewer": 0,
+    "test-writer": 0,
+    "docs-writer": 0
+  },
+  "repeat_count": 0,
+  "pending_action": null,
+  "findings": {},
+  "finding_rounds": {
+    "planner": 0,
+    "coder": 0,
+    "qa-reviewer": 0,
+    "test-writer": 0,
+    "docs-writer": 0
+  },
+  "pending_findings": null,
+  "pending_docs": null,
+  "validator_errors": {},
+  "gate_view": {
+    "gate": "review_approval",
+    "question": "The review is in (clean). How would you like to proceed?",
+    "digest": [
+      "review verdict: clean"
+    ],
+    "present_first": {
+      "path": "docs/workflow/run-20261031-125958/review-findings.md",
+      "heading": "Review findings"
+    },
+    "certainty_override": null,
+    "fingerprint": "1888:aec678ddaf37f14f"
+  },
+  "docs_skipped": [],
+  "completed": true,
+  "summary": "## pipeline complete\n\nrun: docs/workflow/run-20261031-125958/\nstages: planner -> coder -> qa-reviewer -> test-writer -> docs\n\nfiles written:\n- wordcount.py\n- tests/test_wordcount.py\n\ntest result: pass\nchangelog: docs/changes/20261031-add-summarize-to-wordcount.md\n\nliving docs applied:\n- none\n\nliving docs pending your decision:\n- none\n\nliving docs skipped:\n- none\n\ndesign doc:\n- docs/todo/summarize-design.md — final\n\nlogs:\n- docs/workflow/run-20261031-125958/planner.md\n- docs/workflow/run-20261031-125958/plan.md\n- docs/workflow/run-20261031-125958/coder.md\n- docs/workflow/run-20261031-125958/qa-reviewer.md\n- docs/workflow/run-20261031-125958/review-findings.md\n- docs/workflow/run-20261031-125958/test-writer.md\n- docs/workflow/run-20261031-125958/docs-writer.md\n- docs/workflow/run-20261031-125958/docs-updates.md\n- docs/workflow/run-20261031-125958/events.jsonl",
+  "pending_correction": null,
+  "last_defects": null,
+  "max_rework": 3,
+  "last_payload": null
+}

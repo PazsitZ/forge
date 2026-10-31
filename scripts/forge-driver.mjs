@@ -15,7 +15,7 @@
 // the session, and keeps this file free of model-loop code.
 
 import fs from 'node:fs';
-import { ACTIONS, DOCTOR_STATUS, VERB } from './forge/contract.mjs';
+import { ACTIONS, CALLABLE_VERBS, DOCTOR_STATUS, VERB } from './forge/contract.mjs';
 import { emit } from './forge/log.mjs';
 import { doDoctor, doNext, doStart, doStatus } from './forge/run.mjs';
 import { errorAction } from './forge/util.mjs';
@@ -82,7 +82,6 @@ function main() {
   // `status` is a read, not a decision: it prints and writes no trail line, so a
   // host watching a long run can ask "where is it?" as often as it likes without
   // filling events.jsonl with questions (R-P3-7, R-P3-9).
-  const CALLABLE = [VERB.START, VERB.NEXT, VERB.STATUS, VERB.DOCTOR];
   let trail = true;
   if (verb === VERB.START) {
     action = doStart(flags.args, answer, options);
@@ -105,7 +104,10 @@ function main() {
       trail = false;
     }
   } else {
-    action = errorAction(`unknown verb "${verb}"; expected ${CALLABLE.map((v) => `"${v}"`).join(', ')}`);
+    // R-P5-1: the list comes from the contract, because both executor templates document
+    // exactly these verbs. A verb added to the CLI and not to CALLABLE_VERBS would be
+    // callable on one host and invisible on the other.
+    action = errorAction(`unknown verb "${verb}"; expected ${CALLABLE_VERBS.map((v) => `"${v}"`).join(', ')}`);
   }
   emit(action, { trail });
   // Non-zero only for a refusal. A recoverable action — a gate, a wait, a rejected

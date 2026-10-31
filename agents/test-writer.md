@@ -57,7 +57,7 @@ If tests fail:
 
 Write to `{workflow-dir}/run-{ts}/test-writer.md`.
 
-**Part 1 — JSON front-matter (dispatcher reads this only):**
+**Part 1 — JSON front-matter (the driver reads this only):**
 
 ```json
 {

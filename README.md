@@ -56,7 +56,9 @@ document it is not sure about.
 
 ## Requirements
 
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code)  / CoPilot (any recent version)
+- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) / CoPilot / [pi](https://pi.dev)
+  (any recent version). The routing lives in a Node driver, so a host only needs a shell and a way
+  to dispatch a subagent — see [`docs/pi-agentic-pipeline-guide.md`](docs/pi-agentic-pipeline-guide.md).
 - A project with a `CLAUDE.md` at its root
 - Node.js — required. The orchestration driver (`scripts/forge-driver.mjs`) runs the pipeline;
   forge does not fall back to LLM-driven routing.
@@ -152,6 +154,24 @@ document it is not sure about.
 
 3. Run `/forge` inside your coding agent.
 
+### pi
+Pi is the host the host-neutrality claim was tested on, and the one with a committed example run.
+Four steps:
+
+1. Install pi's example **subagent extension** once, globally — and read its two files first, they
+   spawn subprocesses.
+2. Copy the pipeline per [`bootstrap.md`](bootstrap.md)'s install layout, with the host-side files
+   in `.pi/`: stage definitions in `.pi/agents/`, `/forge` as a prompt template. The project must
+   be trusted (`~/.pi/agent/trust.json`) or `.pi/` never loads.
+3. Set each agent's `model:` to a concrete `provider/model` your pi can reach — pi resolves no
+   aliases — and keep `subagent` in the `tools` of any agent that dispatches the researcher.
+4. `node scripts/forge-driver.mjs doctor` must answer `status: ok` before the first run.
+
+The host contract the loader hands out is
+[`scripts/prompts/executors/pi.md`](scripts/prompts/executors/pi.md);
+[`docs/pi-agentic-pipeline-guide.md`](docs/pi-agentic-pipeline-guide.md) maps every forge concept
+onto a pi equivalent and records what a real run taught us.
+
 ---
 
 ## Usage
@@ -170,6 +190,25 @@ The first `/forge` form interviews you to clarify scope, then plans and builds.
 The second form reads an existing plan document and picks up from there.
 The third form resumes an aborted run — the pipeline re-enters at the most advanced completed stage.
 
+Under `/forge` there are four commands, and the host's whole job is executing the action one
+returns:
+
+```
+node scripts/forge-driver.mjs start  --args "<task | plan doc | run dir>"
+node scripts/forge-driver.mjs next   --run <run-dir>   # after an agent returns, or to answer a gate
+node scripts/forge-driver.mjs status --run <run-dir>   # read-only: where it got to, and what's next
+node scripts/forge-driver.mjs doctor                   # install health; exit 1 when it is not
+```
+
+An answer goes back on stdin behind a quoted delimiter, so a correction carrying `$`, backticks or
+newlines arrives unchanged:
+
+```bash
+node scripts/forge-driver.mjs next --run {workflow-dir}/run-20260516-125849 <<'FORGE_ANSWER'
+fix: the retry must not swallow KeyboardInterrupt
+FORGE_ANSWER
+```
+
 ---
 
 ## Pre-design Phase
@@ -178,8 +217,8 @@ The third form resumes an aborted run — the pipeline re-enters at the most adv
 planning, analysis, or architecture-decision document. It interviews you the same way the
 planner does, then writes the document and stops — it never implements.
 
-**What it produces.** A decision document at `{docs-dir}/todo/{slug}-design.md` (or
-`{slug}-analysis.md` when it diagnoses an existing system rather than proposing a change), with
+**What it produces.** A decision document at `{docs-dir}/todo/<slug>-design.md` (or
+`<slug>-analysis.md` when it diagnoses an existing system rather than proposing a change), with
 four sections that are always present — Context, Decisions, Affected files, Open questions —
 plus optional sections such as Risks, Failure modes, or an Evaluation plan, added only when the
 topic warrants them. Frontmatter carries `status: design | needs-decision | accepted`. See
@@ -222,9 +261,10 @@ the extra artifact.
 | 4 | **test-writer** | Writes and runs tests; escalates source bugs to coder |
 | 5 | **docs-writer** | Writes a changelog entry in `{docs-dir}/changes`, syncs living docs in `{living-docs-dir}`, closes out the source design doc |
 
-Routing between stages — including escalation and the approval gates — is decided entirely by
-`scripts/forge-driver.mjs`, not by an LLM. There is no dispatcher subagent; `commands/forge.md`
-just relays the driver's `invoke_agent` / `ask_user` / `done` / `abort` actions.
+Routing between stages — including escalation, the rework budgets and the approval gates — is
+decided entirely by `scripts/forge-driver.mjs`, not by an LLM. There is no orchestrator agent:
+the host instruction is a thin loader that relays the driver's `invoke_agent` / `ask_user` /
+`wait` / `done` / `abort` actions and nothing else.
 
 **Researcher** is a read-only sub-agent dispatched on demand by the planner, coder, and
 docs-writer to answer specific codebase questions without polluting their context.
@@ -376,8 +416,8 @@ belong to you — one install serves any number of projects. `maxRework` is the 
 rework budget (default 3); a run keeps the value it started with, so editing the file cannot move
 the goalposts under a loop that is already running.
 
-A value still holding a `{placeholder}` is a startup error naming the key, not a directory someone
-creates by accident.
+A value still holding a brace-wrapped placeholder is a startup error naming the key, not a
+directory someone creates by accident.
 
 `doctor` checks the install before you find a problem in the middle of a run:
 
@@ -386,7 +426,7 @@ node scripts/forge-driver.mjs doctor
 ```
 
 It reports — and never repairs — configuration, node version, the modules, the templates (including
-a `{placeholder}` no driver fills), the agent definitions, the skills, whether the run directory is
+a brace-wrapped token no driver fills), the agent definitions, the skills, whether the run directory is
 writable, where artifacts land, and the nightly guard. Exit code is 0 when healthy and 1 when it is
 not, so a nightly can preflight with it; `start` refuses to create anything while the install is
 unwell. `bootstrap.md` ends with this command for exactly that reason.
@@ -441,6 +481,7 @@ scripts/
     render.mjs      fills in a prompt template
     paths.mjs util.mjs  small shared helpers
   prompts/          per-stage task-prompt templates the driver renders
+    executors/      one host contract per host: claude.md, pi.md
   nightly/          unattended runner, its settings, and the morning report
 hooks/
   tool_guard.py     PreToolUse guard for unattended runs
@@ -456,9 +497,12 @@ skills/
     references/     verdict policy and usage-ledger format
     scripts/        transcript scanner (read-only, stdlib only)
 assets/
+  pipeline.py       generator for the two diagrams — regenerate, never hand-edit the SVG
   pipeline-light.svg
   pipeline-dark.svg animated pipeline diagram, switched on prefers-color-scheme
-  
+examples/
+  workflow/         one complete run, redacted, kept as the worked example
+
 bootstrap.md        placeholder guide for setting up a new project
 ```
 
@@ -466,6 +510,11 @@ bootstrap.md        placeholder guide for setting up a new project
 
 ## Docs
 > Evolution of the pipeline and explanation of decision summarized here: [Building an Agentic Dev Pipeline — From Ad-Hoc Prompting to a Repeatable Protocol](https://dev.pazsitz.hu/building-an-agentic-dev-pipeline-from-ad-hoc-prompting-to-a-repeatable-protocol/)
+
+- [`docs/pi-agentic-pipeline-guide.md`](docs/pi-agentic-pipeline-guide.md) — running the pipeline on pi.
+- [`docs/workflow-template.md`](docs/workflow-template.md) — what a run directory contains, field by field.
+- [`examples/workflow/run-20261031-125958/`](examples/workflow/run-20261031-125958/) — one unattended
+  run on pi from design doc to `done`: plan, every handoff, the event trail, the host transcript.
 
 ---
 

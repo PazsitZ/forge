@@ -228,7 +228,7 @@ Fix any failure before responding. Length is not the target — coverage is.
 
 Two separate mechanisms. Pick by what is missing:
 - **Missing a user preference or intent** → `skill: interview-me`. You stay in control and continue to a plan.
-- **Missing a fact you cannot obtain, or facing a contradiction** → escalate: `certainty: unsure`, hand back to the dispatcher.
+- **Missing a fact you cannot obtain, or facing a contradiction** → escalate: `certainty: unsure` and stop — the driver does the routing, not you.
 - **Missing a fact a grep can answer** → neither. Dispatch a researcher.
 
 Escalate when:
@@ -245,8 +245,8 @@ Escalate when:
 
 ## Handoff log
 
-Write to `{workflow-dir}/run-{ts}/planner.md`: the `## handoff-payload` JSON below plus
-`"agent": "planner"` and `"ts": "{ISO-timestamp}"`, then `---`, then:
+Write to `{workflow-dir}/run-{ts}/planner.md`: the `## handoff-payload` JSON below, then
+`---`, then:
 
 ```markdown
 # planner @ {ISO-timestamp}
@@ -286,6 +286,8 @@ handoff file; the orchestrator does not read your response content.
 ## handoff-payload
 ```json
 {
+  "agent": "planner",
+  "ts": "{ISO-timestamp}",
   "status": "done | escalate",
   "certainty": "sure | unsure | dont-know",
   "escalate": false,

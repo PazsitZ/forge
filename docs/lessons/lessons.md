@@ -1,5 +1,7 @@
 # Lessons
 
+- 2026-02-05 — [cap parallel agent runs; prefer inline personas](2026-02-05-cap-parallel-runs-prefer-inline-personas.md) — the local model runs 2 agent processes at most, so check the cap before porting a fan-out methodology.
+
 - 2026-08-07 — [keyframe-only styling vanishes when motion is reduced](2026-08-07-keyframe-only-styling-vanishes-when-motion-is-reduced.md) — animated properties need their idle value in a base rule too, or `prefers-reduced-motion` strips them to defaults.
 
 - 2026-08-06 — [gitignored docs swallow shipped examples](2026-08-06-gitignored-docs-swallow-shipped-examples.md) — `/docs` is ignored here; distributable examples belong in `examples/`, confirm with `git status`.
@@ -15,3 +17,6 @@
 - 2026-10-31 — [an absence grep needs `-e` and a status check](2026-10-31-absence-greps-need-e-and-a-status-check.md) — extra patterns become filenames and a broken search looks like a clean tree; escape dots, use `-e`, prove the grep can fail.
 - 2026-10-31 — [a spawned child inherits the parent's `$PWD`](2026-10-31-a-spawned-child-inherits-the-parent-pwd.md) — resolve project paths from `process.cwd()`, install paths from `import.meta.url`; never from `PWD`.
 - 2026-10-31 — [a health check cannot import what it checks](2026-10-31-a-health-check-cannot-import-what-it-checks.md) — a missing module kills the process before `doctor` runs, so assert that failure on exit code and stderr.
+- 2026-10-31 — [read what the agent declared, not what looks like a problem](2026-10-31-read-what-the-agent-declared-not-what-looks-like-a-problem.md) — a `file:line` heuristic turned a clean review's test notes into open findings; gate on declared fields, heuristics only as fallback.
+- 2026-10-31 — [an abstention must not be reported as a wrong answer](2026-10-31-an-abstention-must-not-be-reported-as-a-wrong-answer.md) — refusal needs its own flag in the return value, or the log blames the policy for inventing an option it never chose.
+- 2026-10-31 — [a spec example must satisfy its own contract](2026-10-31-a-spec-example-must-satisfy-its-own-contract.md) — the planner's own handoff example omitted required fields, so a live run rejected it; fixtures copy the module, not the prose.

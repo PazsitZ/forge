@@ -20,6 +20,7 @@ import {
   ACTIONS,
   AUTO_SEND_CAP,
   DOCTOR_CHECKS,
+  GATES,
   GATE_ID,
   OPTION,
   POLICY,
@@ -110,6 +111,32 @@ files-reviewed: 2
 
 - status: issues
 - gates.mjs:88 reads state.gate_view before it exists on a resumed run
+`;
+
+/**
+ * A review the way `agents/qa-reviewer.md` specifies it: `overall: clean`, a bare `status:`
+ * per file, no `**issues**` block (the spec omits it for a clean file), and the always-present
+ * `**notes for test-writer**` block quoting code by path and line.
+ */
+const REVIEW_CLEAN_WITH_NOTES = `# review findings
+
+## summary
+
+overall: clean
+files-reviewed: 2
+
+## per-file
+
+### wordcount.py
+
+status: clean
+needs-deeper-look: false
+
+**issues** (omit section if clean):
+
+**notes for test-writer** (always include):
+- \`summarize("   ")\` returns \`""\` — whitespace-only hits the same guard as \`""\`; tests/test_wordcount.py:17 has the precedent
+- 25 words with \`limit=20\` keeps word 19 and drops word 20, see wordcount.py:41
 `;
 
 /** The same plan fixture the harness uses, with one question tagged BLOCKING. */
@@ -257,6 +284,32 @@ function p4_auto_sendback_once() {
   assert.equal(decided[1].answer, OPTION.ABORT);
 }
 
+// Coverage advice is not a finding. The reviewer's verdict was clean, the notes were for the
+// test-writer, and the coder is forbidden to edit `tests/` — so a policy that read those
+// bullets as "3 finding(s) open" sent work to the one agent that could not do it, got
+// `files_touched: []` back, and then reported the coder for doing nothing. Found by the first
+// real pi run (examples/…/run-20261031-122047), guarded here.
+function p4_clean_review_notes_are_not_findings() {
+  const run = runScenario(
+    [
+      { handoff: 'planner', payload: { ...SURE } },
+      { handoff: 'coder', payload: { ...SURE, files_touched: ['wordcount.py'] } },
+      { artifact: RUN_FILES.REVIEW_FINDINGS, text: REVIEW_CLEAN_WITH_NOTES },
+      { handoff: 'qa-reviewer', payload: { ...SURE } },
+    ],
+    { policy: POLICY.AUTO },
+  );
+
+  assert.equal(invokeCount(run.steps, STAGES.CODER), 1, 'a clean review owes the coder no second round');
+  const gate = eventsOf(run.runDir).find((e) => e.gate === GATE_ID.review_approval);
+  assert.equal(gate.answer, OPTION.APPROVE, `clean review must approve, got ${JSON.stringify(gate)}`);
+  assert.ok(!/finding\(s\) open/.test(gate.interpretation), `notes must not be counted: ${gate.interpretation}`);
+
+  const last = run.steps.at(-1).action;
+  assert.equal(last.action, ACTIONS.INVOKE_AGENT);
+  assert.equal(last.agent, STAGES.TEST_WRITER, 'the notes belong to the test-writer, and the run continues there');
+}
+
 // ---- AC-P4-4 ---------------------------------------------------------------
 
 function p4_auto_blocking_plan() {
@@ -295,6 +348,18 @@ function p4_auto_no_guessing() {
   assert.equal(last.action, ACTIONS.ABORT);
   assert.match(last.reason, new RegExp(GATE_ID.coder_unsure), 'the abort must name the gate');
   assert.match(last.reason, /coder\.md/, 'the abort must point at the artifact a person would read');
+
+  // P5's real pi run found the reason arguing with itself: the policy abstained, the machine
+  // read that abstention as an invalid gate label, and both sentences landed in one line. One
+  // reason, no contradiction — and it says what the human is being asked to choose between.
+  assert.ok(
+    !/not one of its options/.test(last.reason),
+    `an abstention must not be reported as an invented label: ${last.reason}`,
+  );
+  assert.match(last.reason, /the answer had to be one of/, 'the abort must show the options it would not guess among');
+  for (const option of GATES[GATE_ID.coder_unsure].options) {
+    assert.ok(last.reason.includes(option), `the abort must list the real option "${option}"`);
+  }
 
   // Unit: the gates a scripted run cannot reach, plus one that does not exist. A gate
   // invented by a future phase must abort rather than fall through to a default.
@@ -625,6 +690,7 @@ const LANDED = {
   p4_auto_sendback_once: ['AC-P4-3', p4_auto_sendback_once],
   p4_auto_blocking_plan: ['AC-P4-4', p4_auto_blocking_plan],
   p4_auto_no_guessing: ['AC-P4-5', p4_auto_no_guessing],
+  p4_clean_review_notes_are_not_findings: ['AC-P4-3', p4_clean_review_notes_are_not_findings],
   p4_auto_docs_sync: ['AC-P4-6', p4_auto_docs_sync],
   p4_config_resolution: ['AC-P4-7', p4_config_resolution],
   p4_doctor_pass: ['AC-P4-8', p4_doctor_pass],

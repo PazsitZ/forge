@@ -20,6 +20,8 @@ import {
   OPEN_QUESTION_TAGS,
   OPTION,
   PENDING_DOCS_HEADING,
+  REWORK_CAP,
+  REWORK_CAUSE,
   RETRY_CAP,
   STAGE_DEFAULT_TEMPLATE,
   STAGES,
@@ -32,6 +34,8 @@ import {
 } from './contract.mjs';
 import { deriveConcernFromHandoff, fingerprint, hasDetail, parseHandoff, readHandoffJson } from './handoff.mjs';
 import { artifactFingerprint, gateView, pendingDocs, resumeGateView } from './gates.mjs';
+import { bumpRework, reworkCap, reworkCount, reworkExhausted, resetRework } from './ledger.mjs';
+import { trace } from './log.mjs';
 import { validateStage } from './validators.mjs';
 import { loadTemplate, renderTemplate } from './render.mjs';
 import { DriverError, nowIso } from './util.mjs';
@@ -74,6 +78,9 @@ export function invokeAgent(state, agent, templateName, vars) {
   state.pending_docs = null;
   rendered += correctionBlock(state.pending_correction);
   state.current_stage = agent;
+  // A new send-back supersedes whatever send-back a cap gate had parked, so the
+  // field never outlives the gate that set it.
+  state.rework_gate = null;
   state.awaiting = AWAITING.AGENT_HANDOFF;
   state.expected_handoff = HANDOFF_FILE[agent];
   state.gate = null;
@@ -90,6 +97,9 @@ export function invokeAgent(state, agent, templateName, vars) {
   state.last_defects = state.last_defects || null;
 
   const action = { action: ACTIONS.INVOKE_AGENT, agent, task_prompt: rendered, run_dir: state.run_dir };
+  // R-P3-5: the template name, not its text — the text is reproducible from the
+  // name plus the run directory, and a trail stuffed with prompts stops being a trail.
+  trace({ stage: agent, template: templateName });
   state.pending_action = action;
   return action;
 }
@@ -122,6 +132,14 @@ function gateAction(state, gateName, view) {
   // R-P2-2: a contract failure against a confident handoff is reported as an
   // override, not hidden: the host says out loud that the agent claimed sure.
   if (view.certainty_override) action.certainty_override = view.certainty_override;
+  // R-P3-2: the cap gate reports what it is capping. Read from state rather than
+  // from the view, because the stored view of a live gate and a resumed one are
+  // the same bytes — the cause and its count have to survive both.
+  if (gateName === GATE_ID.rework_cap && state.rework_gate) {
+    action.cause = state.rework_gate.cause;
+    action.count = state.rework_gate.count;
+    action.cap = state.rework_gate.cap;
+  }
   return action;
 }
 
@@ -179,6 +197,7 @@ export function recordFindings(state, stage) {
     return [];
   }
   state.findings[stage] = verdict.problems;
+  trace({ defects: verdict.problems });
   return verdict.problems;
 }
 
@@ -222,6 +241,9 @@ export function rejectHandoff(state, stage, defects, payload) {
 
   const count = (state.retries[stage] || 0) + 1;
   state.retries[stage] = count;
+  // R-P3-5: the trail records the rejection with its defects, so a run that ended
+  // here can still be read as "three handoffs, same three complaints".
+  trace({ stage, defects: list, retry: count });
 
   if (count >= RETRY_CAP) {
     return askUser(
@@ -308,9 +330,85 @@ function recordBlockingApproval(state) {
   state.history.push({ stage: STAGES.PLANNER, result: `approved-with-${blocking}-blocking`, at: nowIso() });
 }
 
+// ---- rework budgets (R-P3-1, R-P3-2, R-P3-3) ------------------------------
+
+/**
+ * What `Retry` at the cap gate re-does, per cause — the same send-back the cause
+ * means, with the context the blocked round carried.
+ *
+ * Keyed by the contract's cause ids so a cause cannot gain a budget without also
+ * gaining a route (checked in tests/scripts/contract.test.mjs).
+ */
+export const REWORK_RETRY = {
+  [REWORK_CAUSE.PLANNER_REVISE](state, vars) {
+    state.after_planner = AFTER_PLANNER.GATE;
+    return invokeAgent(state, STAGES.PLANNER, TEMPLATES.PLANNER_REVISE, { correction: vars.correction || '' });
+  },
+  [REWORK_CAUSE.PLANNER_ESCALATION](state, vars) {
+    state.after_planner = AFTER_PLANNER.CODER;
+    return invokeAgent(state, STAGES.PLANNER, TEMPLATES.PLANNER_ESCALATION, { escalate_reason: vars.escalate_reason || '' });
+  },
+  [REWORK_CAUSE.CODER_CLARIFY](state, vars) {
+    return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_CLARIFY, { clarification: vars.clarification || '' });
+  },
+  [REWORK_CAUSE.CODER_REVIEW_FIX](state) {
+    return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_REVIEW, {});
+  },
+  [REWORK_CAUSE.CODER_USER_FIX](state, vars) {
+    return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_USER, { instruction: vars.instruction || '' });
+  },
+  [REWORK_CAUSE.CODER_TEST_FIX](state, vars) {
+    return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_TESTBUG, { escalate_reason: vars.escalate_reason || '' });
+  },
+};
+
+/**
+ * What `Proceed anyway` means, per cause, spelled as the next invoke rather than
+ * as "continue" — a human deciding to accept an unfinished loop is entitled to
+ * know which stage takes it next (R-P3-3). The routes are the ones the five old
+ * cap gates took; only the sentence around them changed.
+ */
+export const REWORK_ADVANCE = {
+  [REWORK_CAUSE.PLANNER_REVISE]: { stage: STAGES.CODER, template: TEMPLATES.CODER_IMPLEMENT },
+  [REWORK_CAUSE.PLANNER_ESCALATION]: { stage: STAGES.QA_REVIEWER, template: TEMPLATES.QA_REVIEWER },
+  [REWORK_CAUSE.CODER_CLARIFY]: { stage: STAGES.QA_REVIEWER, template: TEMPLATES.QA_REVIEWER },
+  [REWORK_CAUSE.CODER_REVIEW_FIX]: { stage: STAGES.TEST_WRITER, template: TEMPLATES.TEST_WRITER },
+  [REWORK_CAUSE.CODER_USER_FIX]: { stage: STAGES.TEST_WRITER, template: TEMPLATES.TEST_WRITER },
+  [REWORK_CAUSE.CODER_TEST_FIX]: { stage: STAGES.DOCS_WRITER, template: TEMPLATES.DOCS_WRITER },
+};
+
+/**
+ * Spend one round of `cause`, then either send the work back or stop and ask.
+ *
+ * This is the single place a rework budget is spent, which is what lets a count be
+ * audited: `state.ledger[cause]` moves here and nowhere else. `sendBack` is the
+ * cause's own re-invoke, kept at the call site because only the caller knows what
+ * the next agent has to be told.
+ */
+function rework(state, cause, vars, sendBack) {
+  const count = bumpRework(state, cause);
+  trace({ rework: { cause, count, cap: reworkCap(cause) } });
+  if (!reworkExhausted(state, cause)) {
+    state.rework_gate = null;
+    return sendBack();
+  }
+  // Keep what the blocked round would have used: `Retry` has to perform the same
+  // send-back, and a cap gate that lost the reason would refund a round the agent
+  // then fills with less information than it had the first time.
+  state.rework_gate = { cause, count, cap: reworkCap(cause), vars: vars || {} };
+  return askUser(state, GATE_ID.rework_cap);
+}
+
+/** Note a cap override in history, so "why is this half-finished work approved?" has an answer. */
+function recordCapOverride(state, kind, cause) {
+  state.history = state.history || [];
+  state.history.push({ stage: state.current_stage, result: `${kind}:${cause}`, at: nowIso() });
+  trace({ route: `${kind}:${cause}` });
+}
+
 // Gate DATA lives in contract.mjs; what stays here is the routing each option
-// produces. Cap handlers exist so the third round of any loop reaches the user
-// instead of looping forever.
+// produces. The cap handler is the one gate every budget exhausted route reaches,
+// so the third round of any loop reaches the user instead of looping forever.
 export const GATE_HANDLERS = {
   [GATE_ID.plan_approval](state, option, followUp) {
     if (option === OPTION.APPROVE) {
@@ -318,62 +416,66 @@ export const GATE_HANDLERS = {
       return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_IMPLEMENT, {});
     }
     if (option === OPTION.REVISE) {
-      state.escalations[STAGES.PLANNER] += 1;
-      if (state.escalations[STAGES.PLANNER] < 3) {
+      const correction = followUp || '';
+      return rework(state, REWORK_CAUSE.PLANNER_REVISE, { correction }, () => {
         state.after_planner = AFTER_PLANNER.GATE;
-        return invokeAgent(state, STAGES.PLANNER, TEMPLATES.PLANNER_REVISE, { correction: followUp || '' });
-      }
-      return askUser(state, GATE_ID.plan_revise_cap);
+        return invokeAgent(state, STAGES.PLANNER, TEMPLATES.PLANNER_REVISE, { correction });
+      });
     }
     return { action: ACTIONS.ABORT, reason: 'pipeline aborted at plan approval.' };
   },
-  [GATE_ID.plan_revise_cap](state, option) {
-    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_IMPLEMENT, {});
-    return { action: ACTIONS.ABORT, reason: 'pipeline aborted at plan approval (revision cap reached).' };
-  },
-  [GATE_ID.planner_escalation_cap](state, option) {
-    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.QA_REVIEWER, TEMPLATES.QA_REVIEWER, {});
-    return { action: ACTIONS.ABORT, reason: 'pipeline aborted (planner escalation cap reached).' };
+  /**
+   * R-P3-3: the one cap gate. `Retry` refunds that cause and performs the send-back
+   * the cap blocked; `Proceed anyway` advances and records that it did; the other
+   * budgets are untouched either way, so a second loop is not quietly shortened by
+   * the first one.
+   *
+   * `Proceed anyway` leaves the cause spent: the human accepted the work as it
+   * stands, so the loop that produced it does not come back for another three
+   * rounds on the same run.
+   */
+  [GATE_ID.rework_cap](state, option) {
+    const pending = state.rework_gate || null;
+    const cause = pending?.cause || null;
+    if (option === OPTION.RETRY && cause && REWORK_RETRY[cause]) {
+      recordCapOverride(state, 'retry', cause);
+      resetRework(state, cause);
+      return REWORK_RETRY[cause](state, pending.vars || {});
+    }
+    if (option === OPTION.PROCEED_ANYWAY) {
+      const advance = cause ? REWORK_ADVANCE[cause] : null;
+      recordCapOverride(state, 'proceed-anyway', cause || 'unknown');
+      if (!advance) return invokeAgent(state, STAGES.DOCS_WRITER, TEMPLATES.DOCS_WRITER, {});
+      return invokeAgent(state, advance.stage, advance.template, {});
+    }
+    return {
+      action: ACTIONS.ABORT,
+      reason: `pipeline aborted: ${cause || 'this'} reached its rework limit of ${REWORK_CAP}.`,
+    };
   },
   [GATE_ID.coder_unsure](state, option, followUp) {
     if (option === OPTION.GO_BACK_TO_PLANNER) {
-      state.escalations[STAGES.PLANNER] += 1;
-      if (state.escalations[STAGES.PLANNER] < 3) {
+      const reason = deriveConcernFromHandoff(state.run_dir, STAGES.CODER);
+      return rework(state, REWORK_CAUSE.PLANNER_ESCALATION, { escalate_reason: reason }, () => {
         state.after_planner = AFTER_PLANNER.CODER;
-        const reason = deriveConcernFromHandoff(state.run_dir, STAGES.CODER);
         return invokeAgent(state, STAGES.PLANNER, TEMPLATES.PLANNER_ESCALATION, { escalate_reason: reason });
-      }
-      return askUser(state, GATE_ID.planner_escalation_cap);
+      });
     }
     if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.QA_REVIEWER, TEMPLATES.QA_REVIEWER, {});
-    state.escalations[STAGES.CODER] += 1;
-    if (state.escalations[STAGES.CODER] < 3) {
-      return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_CLARIFY, { clarification: followUp || '' });
-    }
-    return askUser(state, GATE_ID.coder_clarify_cap);
-  },
-  [GATE_ID.coder_clarify_cap](state, option) {
-    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.QA_REVIEWER, TEMPLATES.QA_REVIEWER, {});
-    return { action: ACTIONS.ABORT, reason: 'pipeline aborted (coder clarify cap reached).' };
+    const clarification = followUp || '';
+    return rework(state, REWORK_CAUSE.CODER_CLARIFY, { clarification }, () =>
+      invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_CLARIFY, { clarification }),
+    );
   },
   [GATE_ID.review_approval](state, option, followUp) {
     if (option === OPTION.APPROVE) return invokeAgent(state, STAGES.TEST_WRITER, TEMPLATES.TEST_WRITER, {});
     if (option === OPTION.FIX) {
-      state.escalations[STAGES.CODER] += 1;
-      if (state.escalations[STAGES.CODER] < 3) {
-        return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_USER, { instruction: followUp || '' });
-      }
-      return askUser(state, GATE_ID.coder_fix_cap);
+      const instruction = followUp || '';
+      return rework(state, REWORK_CAUSE.CODER_USER_FIX, { instruction }, () =>
+        invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_USER, { instruction }),
+      );
     }
     return { action: ACTIONS.ABORT, reason: 'pipeline aborted at review approval.' };
-  },
-  [GATE_ID.coder_fix_cap](state, option) {
-    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.TEST_WRITER, TEMPLATES.TEST_WRITER, {});
-    return { action: ACTIONS.ABORT, reason: 'pipeline aborted (coder fix cap reached).' };
-  },
-  [GATE_ID.testwriter_cap](state, option) {
-    if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.DOCS_WRITER, TEMPLATES.DOCS_WRITER, {});
-    return { action: ACTIONS.ABORT, reason: 'pipeline aborted (test-writer fix cap reached).' };
   },
   [GATE_ID.agent_output_invalid](state, option) {
     const stage = state.current_stage;
@@ -416,12 +518,10 @@ export const GATE_HANDLERS = {
   [GATE_ID.testwriter_unsure](state, option) {
     if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.DOCS_WRITER, TEMPLATES.DOCS_WRITER, {});
     if (option === OPTION.FIX_ISSUE) {
-      state.escalations[STAGES.CODER] += 1;
-      if (state.escalations[STAGES.CODER] < 3) {
-        const reason = deriveConcernFromHandoff(state.run_dir, STAGES.TEST_WRITER);
-        return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_TESTBUG, { escalate_reason: reason });
-      }
-      return askUser(state, GATE_ID.testwriter_cap);
+      const reason = deriveConcernFromHandoff(state.run_dir, STAGES.TEST_WRITER);
+      return rework(state, REWORK_CAUSE.CODER_TEST_FIX, { escalate_reason: reason }, () =>
+        invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_TESTBUG, { escalate_reason: reason }),
+      );
     }
     return { action: ACTIONS.ABORT, reason: 'pipeline aborted at test review.' };
   },
@@ -439,16 +539,11 @@ export function processAfterPlanner(state, handoff) {
 
 export function processAfterCoder(state, handoff) {
   if (handoff.status === STATUS.ESCALATE && handoff.escalate_to === STAGES.PLANNER) {
-    state.escalations[STAGES.PLANNER] += 1;
-    if (state.escalations[STAGES.PLANNER] < 3) {
+    const escalate_reason = handoff.escalate_reason || '';
+    return rework(state, REWORK_CAUSE.PLANNER_ESCALATION, { escalate_reason }, () => {
       state.after_planner = AFTER_PLANNER.CODER;
-      return invokeAgent(state, STAGES.PLANNER, TEMPLATES.PLANNER_ESCALATION, { escalate_reason: handoff.escalate_reason || '' });
-    }
-    return askUser(
-      state,
-      GATE_ID.planner_escalation_cap,
-      `The coder has escalated to the planner ${state.escalations[STAGES.PLANNER]} times over: ${handoff.escalate_reason || 'unspecified'}. How would you like to proceed?`
-    );
+      return invokeAgent(state, STAGES.PLANNER, TEMPLATES.PLANNER_ESCALATION, { escalate_reason });
+    });
   }
   if (handoff.certainty !== CERTAINTY.SURE) {
     return askUser(state, GATE_ID.coder_unsure);
@@ -463,14 +558,9 @@ export function processAfterCoder(state, handoff) {
 
 export function processAfterQaReviewer(state, handoff) {
   if (handoff.status === STATUS.ESCALATE && handoff.escalate_to === STAGES.CODER) {
-    state.escalations[STAGES.CODER] += 1;
-    if (state.escalations[STAGES.CODER] < 3) {
-      return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_REVIEW, {});
-    }
-    return askUser(
-      state,
-      GATE_ID.coder_fix_cap,
-      `The qa-reviewer has sent this back to the coder ${state.escalations[STAGES.CODER]} times over: ${handoff.escalate_reason || 'unspecified'}. How would you like to proceed?`
+    const escalate_reason = handoff.escalate_reason || '';
+    return rework(state, REWORK_CAUSE.CODER_REVIEW_FIX, { escalate_reason }, () =>
+      invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_REVIEW, {}),
     );
   }
   // AC-P2-6: an empty review that claims confidence is a defect. One re-invoke to
@@ -482,13 +572,14 @@ export function processAfterQaReviewer(state, handoff) {
 
 export function processAfterTestWriter(state, handoff) {
   if (handoff.status === STATUS.ESCALATE || handoff.test_result === TEST_RESULT.FAIL) {
-    state.escalations[STAGES.CODER] += 1;
-    if (state.escalations[STAGES.CODER] < 3) {
-      // AC-P2-8: the reason is never empty. A `source_bug` handoff with no prose
-      // still has to tell the coder what broke, so the contract findings stand in.
-      return invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_TESTBUG, { escalate_reason: testFailureReason(state, handoff) });
-    }
-    return askUser(state, GATE_ID.testwriter_cap, `The test-writer has sent this back to the coder ${state.escalations[STAGES.CODER]} times. How would you like to proceed?`);
+    // AC-P2-8: the reason is never empty. A `source_bug` handoff with no prose
+    // still has to tell the coder what broke, so the contract findings stand in. It
+    // is computed once and stored, so the cap gate and a later `Retry` quote the
+    // same reason the first fix round got.
+    const escalate_reason = testFailureReason(state, handoff);
+    return rework(state, REWORK_CAUSE.CODER_TEST_FIX, { escalate_reason }, () =>
+      invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_TESTBUG, { escalate_reason }),
+    );
   }
   if (handoff.certainty !== CERTAINTY.SURE) {
     return askUser(state, GATE_ID.testwriter_unsure);
@@ -527,6 +618,17 @@ export function processAfterDocsWriter(state, handoff) {
 }
 
 export function routeAfterStage(state, stage, handoff) {
+  const next = routeFromStage(state, stage, handoff);
+  // R-P3-5: the route decision is the interesting part of the record — "the coder
+  // finished sure, so the qa-reviewer ran" is what a reader of events.jsonl wants.
+  trace({
+    stage,
+    route: next.agent ? `${next.action}:${next.agent}` : next.gate ? `${next.action}:${next.gate}` : next.action,
+  });
+  return next;
+}
+
+function routeFromStage(state, stage, handoff) {
   switch (stage) {
     case STAGES.PLANNER:
       return processAfterPlanner(state, handoff);
@@ -649,6 +751,9 @@ export function doneAction(state) {
   state.expected_handoff = null;
   state.gate = null;
   state.pending_action = null;
+  // R-P3-7: `status` on a finished run has to point at the result, so the summary the
+  // human was shown is kept, not only the fact that the run ended.
+  state.summary = text;
   return { action: ACTIONS.DONE, summary: text, details, run_dir: state.run_dir };
 }
 

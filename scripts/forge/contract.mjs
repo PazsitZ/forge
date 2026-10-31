@@ -35,8 +35,7 @@ export const STAGE_ORDER = [STAGES.PLANNER, STAGES.CODER, STAGES.QA_REVIEWER, ST
 // rather than declare the directory finished.
 export const RESUME_SCAN_ORDER = [STAGES.DOCS_WRITER, STAGES.TEST_WRITER, STAGES.QA_REVIEWER, STAGES.CODER, STAGES.PLANNER];
 
-// DRIVER: seedState escalations key list. docs-writer never escalates.
-export const ESCALATION_STAGES = [STAGES.PLANNER, STAGES.CODER, STAGES.QA_REVIEWER, STAGES.TEST_WRITER];
+
 
 // ---- actions (driver → host) ---------------------------------------------
 
@@ -70,19 +69,6 @@ export const STATUS = { DONE: 'done', ESCALATE: 'escalate' };
 // AGENTS: test-writer front-matter `"test_result": "pass | fail"`.
 export const TEST_RESULT = { PASS: 'pass', FAIL: 'fail' };
 
-// P2 introduces cause-based rework (D5). Declared now so P2 adds a rule rather
-// than a new vocabulary; P0 does not read this.
-export const REWORK_CAUSES = [
-  'scope-change',
-  'infeasible',
-  'missing-context',
-  'contradiction',
-  'user-pivot',
-  'artifact-missing',
-  'test-failed',
-  'doc-sync-failed',
-  'unclear',
-];
 
 // ---- run files ----------------------------------------------------------
 
@@ -92,7 +78,35 @@ export const RUN_FILES = {
   REVIEW_FINDINGS: 'review-findings.md',
   DOCS_UPDATES: 'docs-updates.md',
   STATE: '.forge-state.json',
+  // R-P3-4: one JSON object per emitted action, append-only. This is the file a
+  // failed run is diagnosed from, since state.json only ever holds the last one.
+  EVENTS: 'events.jsonl',
 };
+
+// R-P3-6: `.forge-state.json` declares which driver wrote it. A state file from
+// an older driver is refused rather than reinterpreted, because a missing field
+// in an old file is indistinguishable from a cleared one.
+export const STATE_VERSION = 2;
+
+// R-P3-5: the fields a decision-trail line carries. Listed here because a field
+// that exists in only one file is a field nobody can query: `nightly/` and `status`
+// read these names, and they must agree with what the driver writes.
+export const EVENT_KEYS = [
+  'stage',
+  'gate',
+  'template',
+  'answer',
+  'interpretation',
+  'route',
+  'rework',
+  'retry',
+  'defects',
+  'policy',
+  'resume',
+];
+
+// What a resumed run was rebuilt from, as recorded on the `resumed` line (R-P3-9).
+export const TRAIL_FOUND = { STATE: 'state', ARTIFACTS: 'artifacts' };
 
 // Each stage's handoff log filename — the file the driver waits on.
 export const HANDOFF_FILE = {
@@ -112,9 +126,82 @@ export const ARTIFACTS = {
   [STAGES.DOCS_WRITER]: [RUN_FILES.DOCS_UPDATES, HANDOFF_FILE[STAGES.DOCS_WRITER]],
 };
 
+// D8 / R-P3-1: the ledger key list, and what each cause means on screen. One
+// budget per cause, because the old shared integer stood for four different
+// loops and quit during normal work (F7).
+//
+// Each entry says what is being sent back (`stage`), which file the cap gate
+// shows (`artifact`/`heading`), how the question names the loop in plain words
+// (`plain`), and what `Proceed anyway` would concretely do (`advance_says`).
+// The routing itself lives in machine.mjs, as for every gate.
+export const REWORK_CAUSES = {
+  planner_revise: {
+    stage: STAGES.PLANNER,
+    plain: 'The plan has been sent back for revision',
+    artifact: RUN_FILES.PLAN,
+    heading: 'Plan',
+    advance_says: 'hand this plan to the coder with no further revision round',
+  },
+  planner_escalation: {
+    stage: STAGES.PLANNER,
+    plain: 'The coder has sent this work back to the planner',
+    artifact: RUN_FILES.PLAN,
+    heading: 'Plan',
+    advance_says: 'send the coder\'s current work to the qa-reviewer without asking the planner again',
+  },
+  coder_clarify: {
+    stage: STAGES.CODER,
+    plain: 'The coder has been sent back for clarification',
+    artifact: HANDOFF_FILE[STAGES.CODER],
+    heading: 'Coder handoff',
+    advance_says: 'send the coder\'s current work to the qa-reviewer without another clarification round',
+  },
+  coder_review_fix: {
+    stage: STAGES.CODER,
+    plain: 'The qa-reviewer has sent this work back to the coder',
+    artifact: RUN_FILES.REVIEW_FINDINGS,
+    heading: 'Review findings',
+    advance_says: 'go to the test-writer with the review findings still open',
+  },
+  coder_user_fix: {
+    stage: STAGES.CODER,
+    plain: 'You have asked the coder to fix the same work',
+    artifact: RUN_FILES.REVIEW_FINDINGS,
+    heading: 'Review findings',
+    advance_says: 'go to the test-writer with your fix instructions unverified',
+  },
+  coder_test_fix: {
+    stage: STAGES.CODER,
+    plain: 'The test-writer has sent a failing test back to the coder',
+    artifact: HANDOFF_FILE[STAGES.TEST_WRITER],
+    heading: 'Test-writer handoff',
+    advance_says: 'go to the docs-writer with the tests still failing',
+  },
+};
+
+// Id handles derived from the key list, so a handler map cannot name a cause the
+// ledger does not track (same pattern as GATE_ID).
+export const REWORK_CAUSE = Object.fromEntries(Object.keys(REWORK_CAUSES).map((id) => [id.toUpperCase(), id]));
+export const REWORK_CAUSE_IDS = Object.keys(REWORK_CAUSES);
+
+// R-P3-1: every cause gets 3 rounds. The number matches the handoff retry cap so
+// a run has one ceiling to reason about, not two.
+export const REWORK_CAP = 3;
+
 // DRIVER: composeSummary log list — display order, each stage's artifact beside the
 // log that produced it (plan with planner, review-findings with qa-reviewer,
 // docs-updates with docs-writer), and only files that exist are listed.
+// R-P3-7: the vocabulary of the `status` report, kept here so a host or a report
+// can name these states without copying strings out of run.mjs.
+export const RUN_STATUS = { RUNNING: 'running', DONE: 'done', NO_STATE: 'no_state' };
+
+// `awaiting` in state is written for the machine; these are the words a human
+// reads. The `null` key covers a finished run, which awaits nothing.
+export const AWAITING_LABEL = { [AWAITING.USER_RESPONSE]: 'user', [AWAITING.AGENT_HANDOFF]: 'agent', null: 'none' };
+
+// How the driver is invoked, for the "do this next" line of `status`.
+export const CLI_COMMAND = 'node scripts/forge-driver.mjs';
+
 export const SUMMARY_LOG_FILES = [
   HANDOFF_FILE[STAGES.PLANNER],
   RUN_FILES.PLAN,
@@ -124,6 +211,9 @@ export const SUMMARY_LOG_FILES = [
   HANDOFF_FILE[STAGES.TEST_WRITER],
   HANDOFF_FILE[STAGES.DOCS_WRITER],
   RUN_FILES.DOCS_UPDATES,
+  // R-P3-11: the trail is part of what a run leaves behind, and a finished run is
+  // where a reader looks for it.
+  RUN_FILES.EVENTS,
 ];
 
 // ---- handoff contract (SC-handoff-1..4) ---------------------------------
@@ -287,21 +377,6 @@ export const GATES = {
     // stage gate is the user giving feedback, so it takes the rework branch.
     free_text: OPTION.REVISE,
   },
-  // The cap gates list no `free_text` on purpose (R-P2-7): there is no rework left
-  // to interpret an unmatchable answer into, so it is refused and the gate is
-  // re-emitted. Writing `null` says that was decided, not forgotten.
-  plan_revise_cap: {
-    header: 'Plan revision limit reached',
-    options: [OPTION.PROCEED_ANYWAY, OPTION.ABORT],
-    genericQuestion: 'The plan revision limit (3) has been reached. How would you like to proceed?',
-    free_text: null,
-  },
-  planner_escalation_cap: {
-    header: 'Escalation limit reached',
-    options: [OPTION.PROCEED_ANYWAY, OPTION.ABORT],
-    genericQuestion: 'The planner escalation limit (3) has been reached. How would you like to proceed?',
-    free_text: null,
-  },
   coder_unsure: {
     header: 'Coder uncertain',
     options: [OPTION.GO_BACK_TO_PLANNER, OPTION.PROCEED_ANYWAY, OPTION.CLARIFY],
@@ -311,12 +386,6 @@ export const GATES = {
     heading: 'Coder handoff',
     stage: STAGES.CODER,
     free_text: OPTION.CLARIFY,
-  },
-  coder_clarify_cap: {
-    header: 'Clarify limit reached',
-    options: [OPTION.PROCEED_ANYWAY, OPTION.ABORT],
-    genericQuestion: 'The coder clarify limit (3) has been reached. How would you like to proceed?',
-    free_text: null,
   },
   review_approval: {
     header: 'Review approval',
@@ -328,16 +397,19 @@ export const GATES = {
     stage: STAGES.QA_REVIEWER,
     free_text: OPTION.FIX,
   },
-  coder_fix_cap: {
-    header: 'Fix limit reached',
-    options: [OPTION.PROCEED_ANYWAY, OPTION.ABORT],
-    genericQuestion: 'The coder fix limit (3) has been reached. How would you like to proceed?',
-    free_text: null,
-  },
-  testwriter_cap: {
-    header: 'Fix limit reached',
-    options: [OPTION.PROCEED_ANYWAY, OPTION.ABORT],
-    genericQuestion: 'The test-writer fix limit (3) has been reached. How would you like to proceed?',
+  // R-P3-2 / R-P3-3: one gate for every exhausted budget, so a host that does not
+  // know the cause list can still match options. Five gates once said
+  // essentially this sentence with five different headers and each took a
+  // different option set. The cause, count and cap ride on the action and into
+  // the event trail; the question names the loop in plain words and says what
+  // `Proceed anyway` would do (R-P3-3).
+  //
+  // No `artifact` here: it comes from the cause, because the file worth reading
+  // differs per loop (plan.md for a revision, review-findings.md for a fix).
+  rework_cap: {
+    header: 'Rework limit reached',
+    options: [OPTION.RETRY, OPTION.PROCEED_ANYWAY, OPTION.ABORT],
+    genericQuestion: 'The limit for this kind of rework has been reached. How would you like to proceed?',
     free_text: null,
   },
   testwriter_unsure: {
@@ -387,8 +459,17 @@ GATES.docs_sync = {
 
 export const GATE_ID = Object.fromEntries(Object.keys(GATES).map((id) => [id, id]));
 
+// DRIVER: R-P3-4 — the verb a call runs under, recorded in every `events.jsonl`
+// line. These are the CLI surface named in commands/forge.md; `resume` is also a
+// MODE because resuming is both the verb you call and the way a run was entered.
+export const VERB = { START: 'start', NEXT: 'next', RESUME: 'resume', STATUS: 'status' };
+
+// DRIVER: R-P3-9 — a trail line that is not an action. `resumed` marks where a
+// resume picked the run up, written before the line for what it answered with.
+export const TRAIL_EVENT = { RESUMED: 'resumed' };
+
 // DRIVER: doStart mode detection, stored in state.mode.
-export const MODE = { IDEA_FIRST: 'idea-first', DOC_FIRST: 'doc-first', RESUME: 'resume' };
+export const MODE = { IDEA_FIRST: 'idea-first', DOC_FIRST: 'doc-first', RESUME: VERB.RESUME };
 
 // DRIVER: composeSummary line 2. Note "docs", not "docs-writer" — the summary
 // names the deliverable, not the agent. Kept verbatim so the golden transcript

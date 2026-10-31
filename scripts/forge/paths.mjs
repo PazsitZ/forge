@@ -11,6 +11,8 @@ import { RUN_FILES } from './contract.mjs';
 
 export const WORKFLOW_DIR = '{workflow-dir}';
 export const STATE_FILENAME = RUN_FILES.STATE;
+// R-P3-4: the decision trail lives beside the state, in the run directory.
+export const EVENTS_FILENAME = RUN_FILES.EVENTS;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

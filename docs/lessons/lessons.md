@@ -9,3 +9,6 @@
 - 2026-10-30 — [`git add -A <dir>` sweeps the user's untracked files](2026-10-30-git-add-all-sweeps-untracked-user-files.md) — the `??` lines disappearing reads as clean, not captured; stage explicit paths and check `git diff --cached --name-status`.
 - 2026-10-30 — [a failed multi-edit call applies none of its edits](2026-10-30-failed-multi-edit-applies-none.md) — the error names one index, the rejection covers all; re-read the file before reasoning about behavior.
 - 2026-10-30 — [a test host must route from the action it just got](2026-10-30-test-host-routes-from-the-last-action.md) — answering a cached action shifts every later step and reads like a routing bug; thread the current action forward and assert on it.
+
+- 2026-10-31 — [a multi-round fixture must vary the artifact](2026-10-31-multi-round-fixtures-must-vary-the-artifact.md) — the driver rejects a handoff identical to the one it consumed, so a copied fixture fails as "stale input" one step from the real bug.
+- 2026-10-31 — [new strings go in `contract.mjs`, not the module needing them](2026-10-31-new-strings-go-in-contract-not-the-module.md) — the purity check flags any literal duplicating a contract value, field keys and verbs included.

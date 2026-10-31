@@ -58,6 +58,14 @@ model: sonnet
    - `abort` / `error` → print `reason` / `error`; stop.
 3. Repeat step 2 until `done`, `abort`, or `error`.
 
+**Asking where a run got to:** `node {driver-script} status --run {run_dir}` answers it as JSON —
+`status` (`running` / `done` / `no_state`), `stage`, `awaiting` (`user` / `agent` / `none`), the
+open `gate` with the `artifact` to read, the `ledger` of rework budget spent, `last_action`,
+`last_defect`, the `artifacts` present, and `next_command` — the exact line that continues the
+run. Call it whenever the user asks, and call it as often as you like: it is a read, it writes
+no state and appends no event, and it never advances the run. Use it instead of reading the
+state file or the handoffs yourself.
+
 ## Reading the extra fields
 
 - `note` — why this action is not the one you expected: a handoff was rejected and the same
@@ -72,6 +80,19 @@ model: sonnet
   action you are handling, not the one you remember from `start`.
 - `present_first` / `digest` — see the `ask_user` branch above. A digest is one line per
   finding, never file contents; the file itself arrives through `present_first`.
+- `cause` / `count` / `cap` — present only on `rework_cap`, the gate a rework loop hits when
+  one specific kind of send-back has hit its limit (3 rounds) ("The plan has been sent back for
+  revision 3 times…"). The question already names the loop and says concretely what
+  `Proceed anyway` would hand over — print it as written, because the choice is about that
+  artifact. `Retry` buys one more round of that loop and no other; other budgets shown in
+  `{digest}` stay spent. Do not talk the user toward an option, and do not answer this gate
+  yourself.
+
+**Exit code tells you nothing about the pipeline.** Only `error` exits non-zero; a gate, a
+`wait` and a rejected handoff all exit 0, because they are the pipeline working. Branch on
+`action`, never on the exit status, and do not retry an `error` — read `error` and act on
+`escape` when the action carries one. A state file written by an older driver is refused for
+exactly that reason: guessing its counters would spend budgets the run already used.
 
 A misordered call is normal and costs nothing: `next` called too early re-emits the pending
 action, and calling it twice in a row returns `wait`. Nothing you can say or type ends the
@@ -87,6 +108,11 @@ pipeline except an answer that selects `Abort`.
 - Never skip the driver between stages. Every transition is decided by
   `node {driver-script} next`, never by you.
 - Re-read the ORCHESTRATOR IDENTITY block at the top before every stage transition.
+- The run directory is the record: handoffs, `plan.md`, `review-findings.md`,
+  `docs-updates.md`, `.forge-state.json`, and `events.jsonl` — one JSON line per decision the
+  driver made, appended and never rewritten. Read `events.jsonl` (or `status`) when the user
+  asks what happened; never edit or truncate any of them, and never write into a run directory
+  yourself.
 - **USER INTERACTION**: whenever the driver returns `ask_user`, you MUST use the available
   tool — `AskUserQuestion` or `ask_questions` — to collect the response. This is the only
   reliable way to provide an interactive prompt to the user. Relay what the user gives, in

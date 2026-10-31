@@ -18,21 +18,23 @@ to `master` only when **all** its ACs are green.
 | Take 1 (C3) | committed on branch; 81 tests pass; **F1–F18 unfixed**, abandoned as WIP/buggy |
 | v2 design (D1–D15) | done — `docs/todo/forge-driver-v2-design.md` |
 | v2 plan (P0–P5) | done — `docs/todo/forge-driver-v2-plan.md` + `docs/todo/phases/` |
-| `scripts/forge/` modules | **11 present** — contract, util, paths, state, handoff, interpret, render, gates, validators, machine, run. Still owed from the plan's layout: `ledger.mjs`/`log.mjs` (P3), `config.mjs` + `policy-*.mjs` (P4) |
+| `scripts/forge/` modules | **13 present** — contract, util, paths, state, handoff, interpret, render, gates, validators, machine, run, ledger, log. Still owed from the plan's layout: `config.mjs` + `policy-*.mjs` (P4) |
 | stage validators | **done** (P2) — `scripts/forge/validators.mjs`, five stages, read-only, one correction round then the stage's gate |
+| rework budgets | **done** (P3) — `scripts/forge/ledger.mjs`, per cause, cap 3, one `rework_cap` gate; take-1's `escalations` deleted |
+| decision trail + `status` | **done** (P3) — `events.jsonl` via the single `log.emit()` door; `status --run DIR` reads without advancing |
 | `scripts/forge.json` | **not started** |
 | `tests/scripts/fake-host.mjs` harness | **done** — plus `record-golden.mjs` and 5 golden transcripts |
-| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **landed** — phases 0–2 implemented (8 + 14 + 18 scenarios), 3–5 skipped stubs carrying their scenario lists |
+| `tests/scripts/acceptance/phase-{0..5}.test.mjs` | **landed** — phases 0–3 implemented (8 + 14 + 18 + 11 scenarios), 4–5 skipped stubs carrying their scenario lists |
 | `hooks/tool_guard.py` | **not started** |
 | branch vs `master` | **rebased onto `dfe0b41`** (master tip, incl. explore-space skill) — step 0 done |
 
-**Current position: P2 complete — the driver validates, shows the artifact it asks about, and no
-longer ends a run when docs are still owed.**
-36 / 69 ACs met (P0-1..7, P1-1..14, P2-1..15; AC-P0-8 stays partial — the `forge.json` row awaits
-D8). Acceptance scenarios: 40 implemented across phases 0–2 (8 + 14 + 18), 32 landed skipped for
-P3–P5 per R-P0-6.
-Suite: 126 pass / 32 skipped / 0 fail. Legacy 78/78, contract 8/8, goldens re-baselined once P2
-changed `ask_user` and `done` shapes on purpose.
+**Current position: P3 complete — rework is budgeted by cause, every decision is on the trail, and a
+run can be asked where it got to.**
+47 / 69 ACs met (P0-1..7, P1-1..14, P2-1..15, P3-1..11; AC-P0-8 stays partial — the `forge.json` row
+awaits P4). Acceptance scenarios: 51 implemented across phases 0–3 (8 + 14 + 18 + 11), 21 landed
+skipped for P4–P5 per R-P0-6.
+Suite: 134 pass / 21 skipped / 0 fail (155 total). Legacy 78/78, contract 8/8, goldens re-baselined
+once for P3 (`events.jsonl` joins the completed run's log list).
 
 ---
 
@@ -256,24 +258,57 @@ Changelog: `docs/changelog/20261030-forge-driver-v2-p2-correctness.md`
 
 **Phase gate:** all 15 green → merge. ✅ met 2026-10-30.
 
-## P3 — legibility + bounded (vehicle: `/forge` run)
+## P3 — legibility + bounded (manual, harness-gated)
 
 Goal: per-cause ledger, `events.jsonl`, state v2, `status` verb. Decision: D8.
-Closes: F7, F11. Depends: P2.
+Closes: F7, F11. Depends: P2. Implemented by hand like P0–P2 — the phase rewrites the emit path, so
+the pipeline cannot be the vehicle for changing it; dogfooding moves to P4.
 
-- [ ] AC-P3-1 — 2 clarify + 2 review-fix + 2 test-fix → no cap; ledger `{coder_clarify:2, coder_review_fix:2, coder_test_fix:2}`
-- [ ] AC-P3-2 — 3rd `plan_approval` `Revise` → `rework_cap` cause `planner_revise`, count 3, cap 3
-- [ ] AC-P3-3 — `Retry` zeroes only that cause; different cause keeps budget; `Proceed anyway` recorded
-- [ ] AC-P3-4 — ideal run `events.jsonl` = one line per action, in order, R-P3-5 keys, ends with `done`
-- [ ] AC-P3-5 — gate answer line: raw text + interpretation + resolved route
-- [ ] AC-P3-6 — rejected handoff + validator override each appear with defect lists
-- [ ] AC-P3-7 — `status` mid-run: stage, awaiting, live gate + artifact path, ledger, next cmd; exit 0, state unchanged
-- [ ] AC-P3-8 — `status` on completed run → `done` + summary pointer, no re-invoke
-- [ ] AC-P3-9 — state without `version: 2` refused (path, found, required, resume escape); file unchanged
-- [ ] AC-P3-10 — resume at cap gate = identical question/cause/count/options as live
-- [ ] AC-P3-11 — resume appends to `events.jsonl`; prior lines unchanged, count only grows
+- [x] AC-P3-1 — 2 clarify + 2 review-fix + 2 test-fix → no cap; ledger `{coder_clarify:2, coder_review_fix:2, coder_test_fix:2}`
+- [x] AC-P3-2 — 3rd `plan_approval` `Revise` → `rework_cap` cause `planner_revise`, count 3, cap 3
+- [x] AC-P3-3 — `Retry` zeroes only that cause; different cause keeps budget; `Proceed anyway` recorded
+- [x] AC-P3-4 — ideal run `events.jsonl` = one line per action, in order, R-P3-5 keys, ends with `done`
+- [x] AC-P3-5 — gate answer line: raw text + interpretation + resolved route
+- [x] AC-P3-6 — rejected handoff + validator override each appear with defect lists
+- [x] AC-P3-7 — `status` mid-run: stage, awaiting, live gate + artifact path, ledger, next cmd; exit 0, state unchanged
+- [x] AC-P3-8 — `status` on completed run → `done` + summary pointer, no re-invoke
+- [x] AC-P3-9 — state without `version: 2` refused (path, found, required, resume escape); file unchanged
+- [x] AC-P3-10 — resume at cap gate = identical question/cause/count/options as live
+- [x] AC-P3-11 — resume appends to `events.jsonl`; prior lines unchanged, count only grows
 
-**Phase gate:** all 11 green (run via `/forge`) → merge.
+### Verification (2026-10-31)
+
+| Check | Result |
+| --- | --- |
+| `tests/scripts/acceptance/phase-3.test.mjs` | 11/11, zero skipped |
+| Full suite `node --test tests/scripts/*.test.mjs tests/scripts/acceptance/*.test.mjs` | 155 tests — 134 pass / 0 fail / 21 skipped (P4–P5 stubs) |
+| Legacy `forge-driver.test.mjs` | 78/78 (cap tests rewritten against the unified gate) |
+| Contract consistency `contract.test.mjs` | 8/8 (retired cap gates asserted absent; every cause carries stage/sentence/artifact/advance) |
+| Goldens | re-baselined once — the only change is `events.jsonl` in each completed run's log list |
+| Trail integrity | one line per printed action in **all 7** scenarios, no stdout outside `emit()` |
+
+Two causes (`coder_review_fix`, `coder_test_fix`) were wired to the coder instead of the escalating
+stage — fixed, and the fix is only visible because AC-P3-2 drives all six causes.
+
+Deviations, each with its reason in `docs/changelog/20261031-forge-driver-v2-p3-legibility.md`:
+
+- **`REWORK_CAUSES` grew from a key list to a table** (`stage`, `plain`, `artifact`, `heading`,
+  `advance_says`) — one gate cannot ask a cause-specific question from bare keys.
+- **`escalations` deleted, not migrated** — pre-P3 state is refused; the escape is rebuild-from-artifacts.
+- **`status` words `awaiting` as `user`/`agent`/`none`** instead of the state enum.
+- **Trail stores template names, not rendered text**; `policy` is reserved for P4 and never written.
+- **Superseded legacy cap tests migrated, not deleted**, plus a new assertion that the cap sentence is
+  identical whether the loop was reached by gate answer or by agent escalation.
+- **`docs/workflow-template.md` created here** (P2 deferred it, P5 listed it) — it is where
+  `events.jsonl` gets documented, and a new run-directory file with no written description is the gap
+  that document exists to close.
+- **Not run via `/forge`** — see the run record: the phase changes the emit path itself, so the
+  dogfood belongs to P4.
+
+Run record: `docs/workflow/run-20261031-000149/work-log.md` ·
+Changelog: `docs/changelog/20261031-forge-driver-v2-p3-legibility.md`
+
+**Phase gate:** all 11 green → merge. ✅ met 2026-10-31 (manual, harness-gated).
 
 ## P4 — unattended + config (vehicle: `/forge` run)
 

@@ -2,16 +2,22 @@
 // forge-driver.mjs — entry point: parse argv, dispatch a verb, print one JSON line.
 //
 // Pipeline logic lives in scripts/forge/: contract.mjs (the vocabulary),
-// machine.mjs (the routing), run.mjs (the verbs), state/handoff/gates/templates
+// machine.mjs (the routing), run.mjs (the verbs), state/handoff/gates/validators
 // (the mechanics). This file decides nothing.
+//
+// It also prints nothing directly: `log.emit()` is the one door an action goes
+// through, because the same call writes the run's decision trail (R-P3-4). A verb
+// added here without going through `emit` would answer the host and leave no record
+// of having done so.
 //
 // The host never imports any of it; it runs `node forge-driver.mjs <verb> ...`
 // and reads one JSON line from stdout. That keeps driver bugs from taking down
 // the session, and keeps this file free of model-loop code.
 
 import fs from 'node:fs';
-import { ACTIONS } from './forge/contract.mjs';
-import { doNext, doStart } from './forge/run.mjs';
+import { ACTIONS, VERB } from './forge/contract.mjs';
+import { emit } from './forge/log.mjs';
+import { doNext, doStart, doStatus } from './forge/run.mjs';
 import { errorAction } from './forge/util.mjs';
 
 // R-P1-5: the answer arrives as bytes on stdin, not as an argv element.
@@ -65,19 +71,34 @@ function main() {
   const answer = piped !== null && String(piped).trim() !== '' ? piped : flagged;
 
   let action;
-  if (verb === 'start') {
+  // `status` is a read, not a decision: it prints and writes no trail line, so a
+  // host watching a long run can ask "where is it?" as often as it likes without
+  // filling events.jsonl with questions (R-P3-7, R-P3-9).
+  const CALLABLE = [VERB.START, VERB.NEXT, VERB.STATUS];
+  let trail = true;
+  if (verb === VERB.START) {
     action = doStart(flags.args, answer);
-  } else if (verb === 'next') {
+  } else if (verb === VERB.NEXT) {
     if (!flags.run) {
       action = errorAction('next requires --run <dir>');
     } else {
       const hasAnswer = answer !== undefined && answer !== null && String(answer).trim() !== '';
       action = doNext(flags.run, hasAnswer, hasAnswer ? answer : undefined);
     }
+  } else if (verb === VERB.STATUS) {
+    if (!flags.run) {
+      action = errorAction(`${VERB.STATUS} requires --run <dir>`);
+    } else {
+      action = doStatus(flags.run);
+      trail = false;
+    }
   } else {
-    action = errorAction(`unknown verb "${verb}"; expected "start" or "next"`);
+    action = errorAction(`unknown verb "${verb}"; expected ${CALLABLE.map((v) => `"${v}"`).join(', ')}`);
   }
-  process.stdout.write(JSON.stringify(action) + '\n');
+  emit(action, { trail });
+  // Non-zero only for a refusal. A recoverable action — a gate, a wait, a rejected
+  // handoff — is the pipeline working, and a host that treated it as a failure
+  // would stop a run that had nothing wrong with it (AC-P1-14, R-P3-6).
   process.exit(action.action === ACTIONS.ERROR ? 1 : 0);
 }
 
@@ -88,6 +109,6 @@ try {
   // carried when the thrower knew it, so a state failure names the run (R-P1-8).
   const payload = { action: ACTIONS.ERROR, error: e.message || String(e) };
   if (e && e.run_dir) payload.run_dir = e.run_dir;
-  process.stdout.write(JSON.stringify(payload) + '\n');
+  emit(payload);
   process.exit(1);
 }

@@ -457,7 +457,13 @@ function p1_no_fatal_protocol() {
     cases.push(['next with whitespace-only stdin', drive('next', { run: started.runDir, cwd, stdin: '   \n' })]);
 
     // 6: an answer a gate cannot honour at all (a cap gate has no free-text branch).
-    patchState(started.runDir, { gate: 'plan_revise_cap', pending_action: null });
+    // P3 renamed the five per-loop cap gates to one `rework_cap` carrying a cause
+    // (R-P3-3); the parked cause is what makes the re-emitted question specific.
+    patchState(started.runDir, {
+      gate: 'rework_cap',
+      pending_action: null,
+      rework_gate: { cause: 'planner_revise', count: 3, cap: 3, vars: { correction: 'one more thing' } },
+    });
     cases.push(['unmatchable answer at a cap gate', drive('next', { run: started.runDir, cwd, stdin: 'banana' })]);
 
     // 7: an answer given after the run finished.

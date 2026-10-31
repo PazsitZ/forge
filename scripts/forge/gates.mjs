@@ -18,11 +18,13 @@ import {
   DIGEST_MAX_LINES,
   GATES,
   HANDOFF_FILE,
+  REWORK_CAUSES,
   RUN_FILES,
   STAGES,
   STATUS,
 } from './contract.mjs';
 import { deriveConcern, fingerprint, hasDetail, parseHandoff } from './handoff.mjs';
+import { ledgerSnapshot, reworkCap, reworkCount } from './ledger.mjs';
 import { validateStage } from './validators.mjs';
 
 const HOW_ONWARD = 'How would you like to proceed?';
@@ -163,6 +165,31 @@ const VIEW_BUILDERS = {
     return { question, digest, certainty_override: override, artifactOverride: audit };
   },
 
+  /**
+   * R-P3-3: the question names the loop in plain words and spells out what each
+   * option does — including what `Proceed anyway` concretely hands over, because
+   * "proceed" is not a decision a human can weigh.
+   *
+   * Everything comes from `state.rework_gate` plus the cause table, so a resumed
+   * cap gate shows the same sentence: neither view reads an artifact or a clock.
+   */
+  rework_cap(state) {
+    const pending = state.rework_gate || {};
+    const cause = REWORK_CAUSES[pending.cause];
+    if (!cause) return { question: GATES.rework_cap.genericQuestion, digest: ledgerDigest(state) };
+    const count = pending.count ?? reworkCount(state, pending.cause);
+    const cap = pending.cap ?? reworkCap(pending.cause);
+    const question =
+      `${cause.plain} ${count} times — the limit is ${cap}. ` +
+      `\`Retry\` gives it another round. \`Proceed anyway\` would ${cause.advance_says}. ${HOW_ONWARD}`;
+    // The reason that triggered the loop is the most useful line here, and the
+    // vars are exactly what the blocked round would have sent to the agent.
+    const reason = [pending.vars?.escalate_reason, pending.vars?.correction, pending.vars?.instruction, pending.vars?.clarification]
+      .find((text) => hasDetail(text));
+    const digest = [...ledgerDigest(state), ...(reason ? [`last reason: ${String(reason).trim()}`] : [])];
+    return { question, digest, heading: cause.heading, artifactOverride: state.run_dir ? path.join(state.run_dir, cause.artifact) : null };
+  },
+
   agent_output_invalid(state) {
     const stage = stageOf(state, 'agent_output_invalid');
     // `last_defects` is what the recovery ladder accumulates, so the gate lists
@@ -173,6 +200,18 @@ const VIEW_BUILDERS = {
     return { question, digest, artifactOverride: stage ? path.join(state.run_dir || '', HANDOFF_FILE[stage]) : null };
   },
 };
+
+/**
+ * What the run has spent, one line per cause with a budget in use. Shown at a cap
+ * gate so the human can see that refunding this loop does not shorten another
+ * (R-P3-3), and stable in shape because causes at zero are left out.
+ */
+function ledgerDigest(state) {
+  const snapshot = ledgerSnapshot(state);
+  return Object.entries(snapshot)
+    .filter(([, entry]) => entry.count > 0)
+    .map(([cause, entry]) => `rework spent — ${cause}: ${entry.count}/${entry.cap}`);
+}
 
 // ---- the view -------------------------------------------------------------
 
@@ -194,7 +233,9 @@ export function gateView(state, gateName) {
     question: built.question || gate.genericQuestion,
     digest: capDigest(built.digest || []),
   };
-  if (artifact) view.present_first = { path: artifact, heading: gate.heading || 'Artifact' };
+  // A builder may name its own heading, because the artifact can come from the
+  // state rather than the gate table (the cap gate picks its file per cause).
+  if (artifact) view.present_first = { path: artifact, heading: built.heading || gate.heading || 'Artifact' };
   if (built.certainty_override) view.certainty_override = built.certainty_override;
   return view;
 }

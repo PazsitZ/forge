@@ -1,17 +1,43 @@
 // state.mjs — reading, writing and seeding `.forge-state.json`.
 //
-// Shape is unchanged from take 1: the golden transcripts and the 81 legacy
-// tests both read these files, so a field rename here is a behavior change,
-// not a cleanup.
+// The shape was carried unchanged from take 1 through P0–P2 so the golden
+// transcripts and the legacy tests kept reading these files. P3 changed that on
+// purpose: the file now declares `version`, and a file that does not is refused
+// (R-P3-6). A missing field in an old file cannot be told apart from a field this
+// driver cleared, so "load it and hope" reads a spent rework budget as a full one.
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { AWAITING, AFTER_PLANNER, ESCALATION_STAGES } from './contract.mjs';
+import { ACTIONS, AWAITING, AFTER_PLANNER, CLI_COMMAND, STATE_VERSION } from './contract.mjs';
 import { STATE_FILENAME } from './paths.mjs';
+import { seedLedger } from './ledger.mjs';
 import { DriverError, nowIso } from './util.mjs';
 
 export function statePath(runDir) {
   return path.join(runDir, STATE_FILENAME);
+}
+
+/**
+ * A state file this driver cannot interpret (R-P3-6).
+ *
+ * Refused rather than repaired: a v1 file has no `ledger`, and defaulting it to
+ * zero would hand a run that already exhausted a budget three more rounds of it.
+ */
+export class StateVersionError extends Error {
+  constructor(found, required) {
+    super(
+      found === null || found === undefined
+        ? `state file declares no version (expected ${required})`
+        : `state file version ${found} is not readable by this driver (expected ${required})`,
+    );
+    this.foundVersion = found ?? null;
+    this.requiredVersion = required;
+  }
+}
+
+/** Throws `StateVersionError` unless the state carries the current version. */
+export function checkStateVersion(state) {
+  if (state?.version !== STATE_VERSION) throw new StateVersionError(state?.version ?? null, STATE_VERSION);
 }
 
 export function loadState(runDir) {
@@ -23,10 +49,40 @@ export function loadState(runDir) {
   } catch (e) {
     throw stateUnreadable(runDir, p, e.message);
   }
+  let state;
   try {
-    return JSON.parse(raw);
+    state = JSON.parse(raw);
   } catch (e) {
     throw stateUnreadable(runDir, p, e.message);
+  }
+  // Checked on every read, not once at creation: a run can be resumed weeks later
+  // by a different driver, and that is exactly when a version check earns its keep.
+  // A missing file is not a version problem — callers already handle `null`.
+  if (state !== null) checkStateVersion(state);
+  return state;
+}
+
+/**
+ * Load state, or return the refusal a host can act on (R-P3-6).
+ *
+ * @returns {{state: object|null} | {refusal: object}}  the refusal is a complete
+ *   `error` action naming the path, the version found, the version required and
+ *   the way out — "state invalid" alone is not actionable.
+ */
+export function loadStateOrRefusal(runDir) {
+  try {
+    return { state: loadState(runDir) };
+  } catch (error) {
+    const refusal = { action: ACTIONS.ERROR, error: error.message, run_dir: runDir, state_path: statePath(runDir) };
+    if (error instanceof StateVersionError) {
+      refusal.found_version = error.foundVersion;
+      refusal.required_version = error.requiredVersion;
+      // R-P3-6: the way out is the run's own artifacts, so the escape names the verb
+      // that rebuilds from them and the one edit it needs (renaming, never editing the
+      // ledger by hand — the budgets are the point of the file).
+      refusal.escape = `move or delete ${statePath(runDir)}, then run \`${CLI_COMMAND} start "${runDir}"\` — resume rebuilds the state from the artifacts already in the run directory`;
+    }
+    return { refusal };
   }
 }
 
@@ -71,13 +127,20 @@ export function seedState(ts, runDir, mode, args, currentStage, expectedHandoff)
   return {
     ts,
     run_dir: runDir,
+    // R-P3-6: written first, checked on every read.
+    version: STATE_VERSION,
     created: nowIso(),
     mode,
     args,
     current_stage: currentStage,
     awaiting: AWAITING.AGENT_HANDOFF,
     expected_handoff: expectedHandoff,
-    escalations: Object.fromEntries(ESCALATION_STAGES.map((s) => [s, 0])),
+    // R-P3-1: the rework budget, keyed by cause (D8). Replaces `escalations`, the
+    // one integer per stage that four different loops spent.
+    ledger: seedLedger(),
+    // The send-back a cap gate blocked, kept so `Retry` can perform it and
+    // `Proceed anyway` can take the advance route instead of re-deriving either.
+    rework_gate: null,
     gate: null,
     after_planner: AFTER_PLANNER.GATE,
     pending_template: null,
@@ -118,6 +181,8 @@ export function seedState(ts, runDir, mode, args, currentStage, expectedHandoff)
     docs_skipped: [],
     // R-P2-11: set once the run produced its `done` summary.
     completed: false,
+    // the `done` summary, kept so `status` on a finished run can point at the result
+    summary: null,
     // R-P1-3: the defect block appended to this stage's next invoke.
     pending_correction: null,
     // Defects accumulated across retries, for the gate shown at the cap.

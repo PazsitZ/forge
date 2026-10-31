@@ -1,7 +1,14 @@
-// run.mjs — the three verbs: start, next, resume.
+// run.mjs — the four verbs: start, next, resume, status.
 //
-// Each reads state, asks machine.mjs what happens next, persists the result and
-// returns the action. Nothing in here decides routing; that is machine.mjs.
+// The first three read state, ask machine.mjs what happens next, persist the
+// result and return the action. Nothing in here decides routing; that is
+// machine.mjs. `status` is the odd one out: it answers "where did this run get
+// to?" and changes nothing — not state, not the trail (R-P3-7).
+//
+// Each verb is wrapped by log.mjs's `verb()` so the trace it and its callees
+// collect reaches the event line the entry point writes. The untraced `*Impl`
+// functions are what this file calls internally, so `start <dir>` records one
+// event under the verb the host actually ran instead of resetting mid-flight.
 //
 // What this file *does* decide is what a call means when it does not match the
 // state — and after D3 the answer is almost never `error`. A misordered call is
@@ -14,18 +21,28 @@ import path from 'node:path';
 import {
   ACTIONS,
   AMBIGUITY_GATE,
+  ARTIFACTS,
   AWAITING,
+  AWAITING_LABEL,
+  CLI_COMMAND,
   GATES,
   HANDOFF_FILE,
   MODE,
   OPTION,
   RESUME_SCAN_ORDER,
+  RUN_FILES,
+  RUN_STATUS,
+  VERB,
   STAGES,
+  TRAIL_FOUND,
   STATUS,
+  TRAIL_EVENT,
   TEMPLATES,
 } from './contract.mjs';
 import { WORKFLOW_DIR } from './paths.mjs';
-import { loadState, saveState, seedState, statePath } from './state.mjs';
+import { loadStateOrRefusal, saveState, seedState, statePath } from './state.mjs';
+import { ledgerSnapshot } from './ledger.mjs';
+import { appendEvent, readEvents, trace, verb } from './log.mjs';
 import { fingerprint, parseHandoff, validateHandoff } from './handoff.mjs';
 import { answer } from './interpret.mjs';
 import {
@@ -79,11 +96,13 @@ function looksLikePath(p) {
   return p.includes('/') || p.includes('\\') || p.startsWith('.');
 }
 
-export function doStart(argsRaw, answerText) {
+function startImpl(argsRaw, answerText) {
   if (argsRaw === undefined) return errorAction('start requires --args "<value>"');
 
   const mode = detectMode(argsRaw);
-  if (mode === MODE.RESUME) return doResume(argsRaw);
+  // Internal call, not the exported verb: a `start` that turns into a resume is
+  // still a call the host made with the verb `start`, and the trail should say so.
+  if (mode === MODE.RESUME) return resumeImpl(argsRaw);
 
   if (mode === 'ambiguous') {
     // No run directory exists yet, so there is no state to store a gate in and
@@ -119,6 +138,7 @@ export function doStart(argsRaw, answerText) {
 
   const state = seedState(ts, runDir, settled, argsRaw, STAGES.PLANNER, HANDOFF_FILE[STAGES.PLANNER]);
   const templateName = settled === MODE.DOC_FIRST ? TEMPLATES.PLANNER_DOC_FIRST : TEMPLATES.PLANNER_IDEA_FIRST;
+  trace({ run_dir: runDir, mode: settled, stage: STAGES.PLANNER, template: templateName });
   const action = invokeAgent(state, STAGES.PLANNER, templateName, {});
   saveState(runDir, state);
 
@@ -127,13 +147,28 @@ export function doStart(argsRaw, answerText) {
   return action;
 }
 
-export function doResume(argsRaw) {
+function resumeImpl(argsRaw) {
   const runDir = stripTrailingSlash(argsRaw);
   const tsMatch = runDir.match(/run-(\d{8}-\d{6})/);
   const ts = tsMatch ? tsMatch[1] : '';
 
-  let state = loadState(runDir);
+  const loaded = loadStateOrRefusal(runDir);
+  if (loaded.refusal) return loaded.refusal;
+  let state = loaded.state;
   if (state) {
+    // R-P3-9: resuming is an event, appended before anything else is written, so
+    // the trail reads as the sequence of driver visits the run directory went
+    // through. Lines already in it are never touched.
+    appendEvent(runDir, {
+      ts: nowIso(),
+      verb: VERB.RESUME,
+      event: TRAIL_EVENT.RESUMED,
+      found: TRAIL_FOUND.STATE,
+      stage: state.current_stage ?? null,
+      gate: state.gate ?? null,
+      awaiting: AWAITING_LABEL[state.awaiting ?? null] ?? AWAITING_LABEL[null],
+    });
+    trace({ run_dir: runDir, resume: true, stage: state.current_stage ?? null });
     state.run_dir = runDir;
     let action;
     if (state.awaiting === AWAITING.AGENT_HANDOFF) {
@@ -141,7 +176,7 @@ export function doResume(argsRaw) {
       // re-invoked — that was the whole point of resuming.
       const handoffPath = path.join(runDir, state.expected_handoff);
       if (fs.existsSync(handoffPath)) {
-        return doNext(runDir, false, undefined);
+        return nextImpl(runDir, false, undefined);
       }
       action = reRenderPendingInvoke(state);
     } else if (state.awaiting === AWAITING.USER_RESPONSE) {
@@ -153,8 +188,11 @@ export function doResume(argsRaw) {
       // F5: a completed run used to answer "unexpected awaiting value: null".
       // R-P2-6 makes that a real state: `completed`, answered with the summary
       // and no further agent work.
+      // doneAction writes the summary into state, so it runs before the save —
+      // otherwise a resumed completed run forgets what it finished with.
+      action = doneAction(state);
       saveState(runDir, state);
-      return doneAction(state);
+      return action;
     } else {
       return errorAction(`state at ${runDir} has unexpected awaiting value: ${state.awaiting}`);
     }
@@ -177,6 +215,9 @@ export function doResume(argsRaw) {
     return { action: ACTIONS.ABORT, reason: `no completed steps found in ${runDir}` };
   }
 
+  appendEvent(runDir, { ts: nowIso(), verb: VERB.RESUME, event: TRAIL_EVENT.RESUMED, found: TRAIL_FOUND.ARTIFACTS, stage: foundStage });
+  trace({ run_dir: runDir, resume: true, stage: foundStage });
+
   // A docs-writer handoff is first in RESUME_SCAN_ORDER (R-P2-7): it may mean the
   // run is over, or it may mean living docs are still owed — routing on the
   // handoff tells the two apart, "the file exists" cannot.
@@ -194,15 +235,18 @@ export function doResume(argsRaw) {
   return action;
 }
 
-export function doNext(runDirRaw, hasAnswer, answerText) {
+function nextImpl(runDirRaw, hasAnswer, answerText) {
   const runDir = stripTrailingSlash(runDirRaw);
-  let state;
-  try {
-    state = loadState(runDir);
-  } catch (e) {
-    return errorAction(e.message);
+  // R-P3-6: a state file this driver cannot read is refused with its path and
+  // version, not reinterpreted.
+  const loaded = loadStateOrRefusal(runDir);
+  if (loaded.refusal) {
+    trace({ run_dir: runDir });
+    return loaded.refusal;
   }
+  const state = loaded.state;
   if (!state) return errorAction(`no state file found at ${statePath(runDir)}; run start first`);
+  trace({ run_dir: runDir, stage: state.current_stage ?? null, gate: state.gate ?? null });
   state.run_dir = runDir;
 
   const received = answerText !== undefined && answerText !== null && String(answerText).trim() !== '';
@@ -241,6 +285,9 @@ export function doNext(runDirRaw, hasAnswer, answerText) {
       return action;
     }
     const picked = answer(String(answerText), gate.options, gate.free_text || null);
+    // R-P3-5: the answer text and how it was read are the two things a later
+    // reader cannot reconstruct from state.
+    trace({ gate: state.gate, answer: String(answerText).trim(), interpretation: picked.interpretation || null });
     if (!picked.matched) {
       action = reEmitPending(state, `${picked.interpretation} Please answer with one of the listed options.`);
       saveState(runDir, state);
@@ -260,6 +307,145 @@ export function doNext(runDirRaw, hasAnswer, answerText) {
   saveState(runDir, state);
   return action;
 }
+
+// ---- status (R-P3-7) -------------------------------------------------------
+
+/**
+ * Where a run got to, from the files it left behind, without touching any of them.
+ *
+ * `next_command` is spelled out because "where did it get to?" is usually followed
+ * by "then continue it", and a host should not have to guess whether the next move
+ * is an answer on stdin or a bare `next`.
+ *
+ * Nothing is written: state is not saved and no event line is appended, so `status`
+ * can be called repeatedly — by a report, or by a host watching a long agent —
+ * without leaving the impression that the run moved.
+ */
+function statusImpl(runDirRaw) {
+  if (!runDirRaw) return errorAction('status requires --run "<dir>"');
+  const runDir = stripTrailingSlash(runDirRaw);
+  const loaded = loadStateOrRefusal(runDir);
+  if (loaded.refusal) {
+    trace({ run_dir: runDir });
+    return loaded.refusal;
+  }
+
+  const artifacts = presentRunFiles(runDir);
+  const events = readEvents(runDir);
+  const state = loaded.state;
+  trace({ run_dir: runDir, stage: state?.current_stage ?? null });
+
+  if (!state) {
+    // No state, but the run may still exist: `start <dir>` rebuilds from
+    // artifacts, so say that rather than reporting a directory as empty.
+    return {
+      status: RUN_STATUS.NO_STATE,
+      run_dir: runDir,
+      stage: null,
+      awaiting: AWAITING_LABEL[null],
+      // ^ the words a human reads, mapped from `awaiting` in state (R-P3-7).
+      gate: null,
+      ledger: null,
+      last_action: null,
+      last_defect: null,
+      artifacts,
+      next_command: `${CLI_COMMAND} start "${runDir}"`,
+      note: `no ${RUN_FILES.STATE} here — resume can rebuild from the artifacts listed above`,
+    };
+  }
+
+  const finished = Boolean(state.completed) || state.awaiting === null;
+  const report = {
+    status: finished ? RUN_STATUS.DONE : RUN_STATUS.RUNNING,
+    run_dir: runDir,
+    ts: state.ts ?? null,
+    mode: state.mode ?? null,
+    stage: state.current_stage ?? null,
+    awaiting: AWAITING_LABEL[state.awaiting ?? null] ?? AWAITING_LABEL[null],
+    gate: gateReport(state, runDir),
+    ledger: ledgerSnapshot(state),
+    last_action: lastAction(state, events.events),
+    last_defect: lastDefect(state),
+    artifacts,
+    next_command: nextCommand(state, runDir),
+  };
+  if (finished) {
+    // AC-P3-8: a finished run answers with its result, not just the fact that it ended.
+    report.summary = state.summary ?? null;
+  }
+  if (events.events.length) report.last_event = events.events.at(-1);
+  if (events.malformed) report.events_malformed = events.malformed;
+  if (Array.isArray(state.docs_skipped) && state.docs_skipped.length) report.docs_skipped = state.docs_skipped;
+  return report;
+}
+
+/** The gate and the file it points at. The stored view is the authority: it is what the human was shown. */
+function gateReport(state, runDir) {
+  if (state.awaiting !== AWAITING.USER_RESPONSE || !state.gate) return null;
+  const stored = state.gate_view?.gate === state.gate ? state.gate_view : null;
+  const artifact =
+    stored?.present_first?.path || (GATES[state.gate]?.artifact ? path.join(runDir, GATES[state.gate].artifact) : null);
+  return { name: state.gate, artifact: artifact || null };
+}
+
+/**
+ * What the run last did (R-P3-7). The trail is the authority; state is the fallback,
+ * because a trail write can fail on a read-only disk while the run itself is healthy.
+ */
+function lastAction(state, events) {
+  const last = events.at(-1);
+  if (last) {
+    return {
+      ts: last.ts ?? null,
+      verb: last.verb ?? null,
+      action: last.action ?? null,
+      gate: last.gate ?? null,
+      stage: last.stage ?? null,
+    };
+  }
+  const pending = state.pending_action;
+  return pending ? { ts: null, verb: null, action: pending.action ?? null, gate: pending.gate ?? null, stage: state.current_stage ?? null } : null;
+}
+
+/** The most recent thing a stage was told to fix, newest source first (R-P3-7). */
+function lastDefect(state) {
+  const rejected = state.last_defects?.list;
+  if (Array.isArray(rejected) && rejected.length) return rejected.at(-1);
+  for (const stage of RESUME_SCAN_ORDER) {
+    const list = state.findings?.[stage];
+    if (Array.isArray(list) && list.length) return `${stage}: ${list.at(-1)}`;
+  }
+  return null;
+}
+
+function nextCommand(state, runDir) {
+  if (state.completed || state.awaiting === null) return null;
+  if (state.awaiting === AWAITING.USER_RESPONSE) {
+    const options = GATES[state.gate]?.options?.join(' | ') || 'the listed option';
+    return `printf '%s' "<${options}>" | ${CLI_COMMAND} next --run "${runDir}"`;
+  }
+  return `${CLI_COMMAND} next --run "${runDir}"`;
+}
+
+/**
+ * The contract-named files that exist in the run directory. `logs/` is left out on
+ * purpose: those names come from agent prose, so listing them would make this field
+ * depend on what an agent chose to call a file.
+ */
+function presentRunFiles(runDir) {
+  const names = new Set(Object.values(RUN_FILES));
+  for (const list of Object.values(ARTIFACTS)) for (const name of list) names.add(name);
+  for (const name of Object.values(HANDOFF_FILE)) names.add(name);
+  return [...names].sort().filter((name) => fs.existsSync(path.join(runDir, name)));
+}
+
+// The verbs as the entry point sees them: wrapped so the trace a call collects is
+// attached to the action it returns, and so to the event line written for it
+// (R-P3-4).
+export const doStart = verb(VERB.START, startImpl);
+export const doNext = verb(VERB.NEXT, nextImpl);
+export const doResume = verb(VERB.RESUME, resumeImpl);
+export const doStatus = verb(VERB.STATUS, statusImpl);
 
 // Read, place-tolerant parse, contract validation, and the freshness check
 // (R-P1-4). Everything here reports into the recovery ladder rather than

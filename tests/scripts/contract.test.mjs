@@ -82,14 +82,33 @@ test('every stage that can fail its contract has a gate to fail into', () => {
   }
 });
 
-test('escalation counters exist for every stage the caps read', () => {
-  for (const stage of C.ESCALATION_STAGES) {
-    assert.ok(C.STAGE_ORDER.includes(stage), `escalation stage "${stage}" is not a pipeline stage`);
+// P3 replaced take-1's per-stage escalation counters with a ledger keyed by cause
+// (R-P3-1): "the coder bounced three times" conflated clarification rounds, review
+// fixes and test fixes, so a run could reach its cap with a loop it never ran.
+test('every rework cause names a stage, a plain sentence, an artifact and an advance', () => {
+  assert.ok(Object.keys(C.REWORK_CAUSES).length >= 5, 'the ledger is meant to cover every loop, not a subset');
+  for (const [cause, spec] of Object.entries(C.REWORK_CAUSES)) {
+    assert.ok(C.STAGE_ORDER.includes(spec.stage), `cause "${cause}" names unknown stage "${spec.stage}"`);
+    assert.ok(spec.plain && spec.plain === spec.plain.trim(), `cause "${cause}" needs a plain-words description`);
+    assert.ok(spec.advance_says, `cause "${cause}" must say what Proceed anyway would do`);
+    // The file has to be one the run directory actually holds, named in the contract.
+    const runFiles = [...Object.values(C.ARTIFACTS).flat(), ...Object.values(C.RUN_FILES)];
+    assert.ok(runFiles.includes(spec.artifact), `cause "${cause}" points at "${spec.artifact}", which no stage produces`);
   }
-  // The three cap families in the current design: planner, coder, and the
-  // test-writer path which charges the coder budget.
-  assert.ok(C.ESCALATION_STAGES.includes(C.STAGES.PLANNER));
-  assert.ok(C.ESCALATION_STAGES.includes(C.STAGES.CODER));
+  // Id handles derive from the table, and the ledger keys off them.
+  assert.deepEqual(C.REWORK_CAUSE_IDS, Object.keys(C.REWORK_CAUSES));
+  for (const cause of C.REWORK_CAUSE_IDS) {
+    assert.equal(C.REWORK_CAUSE[cause.toUpperCase()], cause, `REWORK_CAUSE.${cause.toUpperCase()} must equal its own key`);
+  }
+  assert.equal(C.REWORK_CAP, 3, 'R-P3-1 fixes the budget at 3 rounds per cause');
+  // The one gate every exhausted budget routes to.
+  assert.ok(C.GATES.rework_cap, 'rework_cap gate missing');
+  assert.deepEqual(C.GATES.rework_cap.options, [C.OPTION.RETRY, C.OPTION.PROCEED_ANYWAY, C.OPTION.ABORT]);
+  assert.equal(C.GATES.rework_cap.free_text, null, 'free text at a cap gate has no branch to land in; it re-emits');
+  // Take-1's per-loop cap gates are gone, not kept alongside as aliases.
+  for (const retired of ['plan_revise_cap', 'planner_escalation_cap', 'coder_clarify_cap', 'coder_fix_cap', 'testwriter_cap']) {
+    assert.ok(!C.GATES[retired], `the retired gate "${retired}" is still declared`);
+  }
 });
 
 test('every prompt template the contract names exists on disk', () => {
@@ -127,7 +146,10 @@ test('every handoff field is required by exactly one stage table entry', () => {
 });
 
 test('summary log files are real run-directory artifacts', () => {
-  const known = [...Object.values(C.HANDOFF_FILE), ...Object.values(C.ARTIFACTS).flat()];
+  // Two kinds of file a finished run can list: what the agents wrote, and what the
+  // driver wrote (state and the decision trail).
+  const driverWritten = [C.RUN_FILES.STATE, C.RUN_FILES.EVENTS];
+  const known = [...Object.values(C.HANDOFF_FILE), ...Object.values(C.ARTIFACTS).flat(), ...driverWritten];
   for (const f of C.SUMMARY_LOG_FILES) {
     assert.ok(known.includes(f), `SUMMARY_LOG_FILES entry "${f}" is not a known artifact`);
   }

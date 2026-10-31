@@ -278,9 +278,46 @@ The driver reads a `certainty` field from every handoff log's JSON payload:
 | `unsure` | Pauses and surfaces a question to you |
 | `dont-know` | Pauses and tells you what information is missing |
 
-Maximum three re-entries of any single stage — whether triggered by an agent's own escalation
-or by your own Revise/Fix response at a gate — before the driver surfaces to you regardless of
-certainty and asks how to proceed.
+Work that goes back for another round is budgeted **per cause**, not per stage: sending the plan
+back for revision, sending code back because the reviewer escalated, and sending it back because
+the tests failed are three different budgets of three rounds each. That way a run that needed two
+review fixes and one test fix keeps its full revision allowance, instead of being stopped by a
+counter that mixed unrelated loops.
+
+When one budget runs out, the driver asks you at a single gate — `Rework limit reached` — naming
+the loop, how many rounds it spent, and what each option does:
+
+| Option | Effect |
+|--------|--------|
+| **Retry** | one more round of that loop, and only that one |
+| **Proceed anyway** | accept the work as it stands and move to the next stage — the gate says which |
+| **Abort** | stop, with the cause in the reason |
+
+Whichever you choose is recorded, so a finished run still shows where the limits were spent.
+
+---
+
+## Watching a run
+
+Every run directory is self-describing, and you never have to read prose to find out where a run
+stands:
+
+```
+node scripts/forge-driver.mjs status --run {workflow-dir}/run-20260516-125849
+```
+
+It answers with the stage, what it is waiting on (`user`, `agent`, or nothing), the open gate and
+the file you should read for it, the rework budget spent per cause, the last action, the last
+thing that went wrong, the artifacts present, and the exact command that continues the run.
+`status` is a read: it changes nothing, so call it as often as you like. It never advances a run —
+only answering does.
+
+Two files back that up. `.forge-state.json` is the run's memory and carries the driver version
+that wrote it; a state file an older driver wrote is refused rather than guessed at, and the error
+tells you how to proceed. `events.jsonl` is the decision trail — one JSON line per decision the
+driver made, recording what you were asked, what you answered, how the answer was read, which
+template it rendered, and what was rejected. It is append-only, and a run whose trail cannot be
+written still runs.
 
 ---
 
@@ -312,7 +349,20 @@ agents/
 commands/
   forge.md          /forge slash command — thin executor of the driver's actions
 scripts/
-  forge-driver.mjs  the stage machine: routing, gates, escalation caps, state
+  forge-driver.mjs  entry point: parses the verb, emits the action, sets the exit code
+  forge/
+    contract.mjs    every name, value and gate definition the other modules share
+    machine.mjs     the stage machine: routing, gates, rework budgets
+    run.mjs         the verbs: start, next, status
+    ledger.mjs      rework budget per cause
+    log.mjs         stdout, and the append-only events.jsonl
+    validators.mjs  artifact contracts, checked before routing
+    gates.mjs       what a gate asks, built once for the live and the resumed view
+    state.mjs       run state: atomic writes, version refusal
+    handoff.mjs     reads and validates a handoff log
+    interpret.mjs   matches a free-text answer to a gate option
+    render.mjs      fills in a prompt template
+    paths.mjs util.mjs  small shared helpers
   prompts/          per-stage task-prompt templates the driver renders
 skills/  
   interview-me/

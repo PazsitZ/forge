@@ -1,5 +1,5 @@
 ---
-status: in-progress   # P0–P5 green (161 tests); OPEN-1, OPEN-2, D3 and the nightly-loop gap fixed 2026-10-31 — merge needs the manual walkthrough
+status: in-progress   # P0–P5 green (161 tests); Part 1 of the manual walkthrough done 2026-11-12 — merge needs Part 2 (M-9/M-10) and one real nightly story
 date: 2026-10-31
 tags: [tracker, workflow, orchestrator, forge-driver]
 source_doc: docs/todo/forge-driver-v2-plan.md
@@ -37,8 +37,11 @@ to `master` only when **all** its ACs are green.
 **Current position: P5 complete — every phase is green and the neutrality claim has a run behind it.
 OPEN-1 (nightly) and OPEN-2 (answer interpretation) are **fixed** — see "Pre-merge findings" for the
 closure and the guard tests, and so is **D3** — see F-1 below for `ownerOfFindings()` and its guard.
-**What is left before merge is the manual walkthrough alone.** Pre-merge manual walkthrough:
-`docs/todo/forge-driver-v2-manual-test.md` (M-1…M-11).
+**What is left before merge is Part 2 of the manual walkthrough.** Part 1 was walked by hand on
+2026-11-12: M-1…M-7 pass, M-8's scripted half passes, the record and its quoted evidence are in
+`docs/todo/forge-driver-v2-manual-test.md` — three findings came out of it, F-8 to F-10 below. Left:
+one real nightly story (M-8) and one live run per host with human gates (M-9 pi, M-10 Claude Code).
+Pre-merge manual walkthrough: `docs/todo/forge-driver-v2-manual-test.md` (M-1…M-11).
 69 / 69 ACs met (P0-1..8, P1-1..14, P2-1..15, P3-1..11, P4-1..12, P5-1..9 — AC-P0-8 closed when
 `forge.json` arrived in P4). **Scenario counts, stated once:** the test plan *planned* 69 (8 + 14 +
 15 + 11 + 12 + 9); **78 are landed** (8 + 15 + 19 + 11 + 16 + 9) because P1 gained 1, P2 gained 4 and
@@ -515,7 +518,7 @@ Which phase retires which take-1 fault (F1–F18 from the design doc).
       where it is as history; the committed example is
       `examples/workflow/run-20261031-125958/`, recorded on pi under `--policy auto`.
 
-## Follow-ups, in priority order (opened 2026-10-31)
+## Follow-ups, in priority order (opened 2026-10-31; F-8..F-10 from the 2026-11-12 walkthrough)
 
 Nothing here blocks a merge, and none of it should be quietly started as part of one.
 
@@ -528,6 +531,9 @@ Nothing here blocks a merge, and none of it should be quietly started as part of
 | F-5 | **Confirmation round for non-exact reads** (option D) — a paraphrase can still choose an irreversible option | today's guard makes a wrong read cost a rework round; it does not make it impossible | `interpret.mjs` returns a confidence flag; gate re-asks once. Needs state + both executor templates: its own phase |
 | F-6 | **`FORGE_HOST_CMD`** (N-C) — the nightly names `CLAUDE_BIN` and Claude's flags | host-neutrality holds for driver and templates, not the batch harness | port the host call behind one env contract; do it as its own change, not inside a merge window |
 | F-7 | **`AUTO_SEND_CAP` from data** — see the post-merge notes in plan, design and `phase-4-unattended-config.md` | one per gate is inherited from `gate.sh`, not measured | seven mornings of `events.jsonl` |
+| F-8 | **W-1 — an abort leaves no trace in the state** | after `Abort` the state keeps `completed: false` and the open gate, so `status` says `running` and a bare `next` re-opens the gate: an aborted run looks live to anything that does not read `events.jsonl` | a terminal marker in state (`RUN_STATUS`) written by the abort path, plus `status`/`next` honouring it; needs a decision on whether `next` may resurrect an aborted run at all |
+| F-9 | **W-2 + W-3 — the v1-state escape does not run** | `escape` names `start "<run dir>"`; the CLI answers `start requires --args "<value>"`. The working form is `start --args "<run dir>" --root <project>`, verified to resume from artifacts. The same refusal exits 1 while `forge-driver-v2-manual-test.md` M-5 expects 0 | fix the string in `state.mjs` (or wherever the version refusal is built) to the form the parser accepts, and settle the exit code in one place, not two |
+| F-10 | **W-5 — auto abstention records `"answer":"Abort"`** | D1 made the *reason* honest but the trail line still carries a legal option label, so an audit of `events.jsonl` alone can read a policy stop as a chosen answer | when the policy sets `abort: true`, emit `answer: null` (or a dedicated `policy_abort` key) instead of `OPTION.ABORT` |
 
 Doc sweep the same day: every `[VERIFY]` in the plan, the design and the phase docs now carries an
 answer with a `file:line`, or a `[POST-MERGE]` tag naming the data it needs. The tracker list above

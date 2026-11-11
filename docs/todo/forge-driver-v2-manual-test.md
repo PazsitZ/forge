@@ -336,17 +336,67 @@ nightly still only runs Claude.
 
 | id | scenario | pass criteria | result |
 |---|---|---|---|
-| M-1 | doctor + refusal | 9 checks; failure exits 1; `start` creates nothing | ☐ |
-| M-2 | happy path | `done`; summary lists files, tests, changelog, living docs 3-way, design doc, logs | ☐ |
-| M-3 | revise + freshness + cap | cap gate at 3/3 names the cause; `Retry` refunds; stale artifact never re-runs work | ☐ |
-| M-4 | answer reading | no `error` action for any input; interpretation echoed; `$(…)` inert; `not ok` / `do not proceed` / `the build is broken` read as `Revise` | ☐ |
-| M-5 | recovery ladder | 7 injections, no stack trace, no lost run | ☐ |
-| M-6 | `status` | read-only, `next_command` works | ☐ |
-| M-7 | auto policy | `[BLOCKING]` aborts, `docs_sync` skips, no invented answers | ☐ |
-| M-8 | nightly runner | loop automated (`p4_nightly_loop_*`); one real story reaches `done`, exit 0 | ☐ |
+| M-1 | doctor + refusal | 9 checks; failure exits 1; `start` creates nothing | ✅ 2026-11-12 |
+| M-2 | happy path | `done`; summary lists files, tests, changelog, living docs 3-way, design doc, logs | ✅ 2026-11-12 |
+| M-3 | revise + freshness + cap | cap gate at 3/3 names the cause; `Retry` refunds; stale artifact never re-runs work | ✅ 2026-11-12 |
+| M-4 | answer reading | no `error` action for any input; interpretation echoed; `$(…)` inert; `not ok` / `do not proceed` / `the build is broken` read as `Revise` | ✅ 2026-11-12 (W-1 open) |
+| M-5 | recovery ladder | 7 injections, no stack trace, no lost run | ✅ 2026-11-12 (W-2, W-3 open) |
+| M-6 | `status` | read-only, `next_command` works | ✅ 2026-11-12 |
+| M-7 | auto policy | `[BLOCKING]` aborts, `docs_sync` skips, no invented answers | ✅ 2026-11-12 (W-5 cosmetic) |
+| M-8 | nightly runner | loop automated (`p4_nightly_loop_*`); one real story reaches `done`, exit 0 | ◐ scripted half ✅; real night ⏸ not run |
 | M-9/M-10 | both hosts | one run to `done` each, human gates exercised | ☐ |
 
-Merge only with M-1…M-8 and M-9/M-10 checked. OPEN-1 and OPEN-2 were fixed on 2026-10-31
+---
+
+## Walkthrough record — Part 1, 2026-11-12
+
+Run by hand against `85d0ea2` + `533684f`, driver at `scripts/forge-driver.mjs`, throwaway projects
+under `/tmp/forge-manual/`. Every quoted line below is captured output, not a paraphrase.
+
+| id | verdict | the evidence that decided it |
+|---|---|---|
+| M-1 | pass | `doctor` → `ok`, 9 checks named exactly as listed; `FORGE_AGENTS_DIR=/tmp/nope` → `fail ['agents']`, `exit=1`; `start` → `action=error`, and `ls docs/workflow` → `No such file or directory` |
+| M-2 | pass | all 9 rows as specified. `plan_approval` carried `present_first.path` to a real `plan.md`, `options [Approve, Revise, Abort]`, `auto {Approve, "the plan validator reported no problems"}`, and `grep -c` for the plan body in the payload → **0**. `done` summary listed files, `test result: pass`, the changelog, applied/pending/skipped (`docs/living/wordcount.md` under **skipped**), the design-doc line, and all 9 logs including `docs-updates.md` |
+| M-3 | pass | 4th plan gate → `rework_cap`, `digest: ["rework spent — planner_revise: 3/3", "last reason: tighten requirement 3"]`, `cause: planner_revise, count: 3, cap: 3`. After `Retry`, `status.ledger` shows `planner_revise {count:0,cap:3}`. Unchanged artifact re-`next` → `"planner.md is unchanged since the previous round — it is the artifact the last invocation already consumed"`, no second copy of the work |
+| M-4 | pass | 12 answers, **zero** `error` actions. `2` → `"2" selected option 2 of 3 by position.`; free text → `matched no option label, so it was passed on as the Revise instruction`; `Fix: …` at `plan_approval` → Revise, at `agent_output_invalid` → re-emit + `matched no option and this gate has no free-text branch. The options were: Retry, Proceed anyway, Abort`, exit 0; `not ok` / `do not proceed` / `the build is broken` → all Revise; `looks good` / `ok` → Approve. Injection: `/tmp/PWNED` absent, `events.jsonl` answer `char-exact: True` |
+| M-5 | pass | missing handoff → 1/3, 2/3 then `agent_output_invalid`; wrong agent → `handoff was written by "coder" but read for stage "planner"`; bad enum → `"certainty" value "maybe" is not one of sure, unsure, dont-know`; missing `certainty` → gate opens (proved it normalises: a coder handoff with no `certainty` opened `coder_unsure`, not the review stage); truncated state → one JSON line, `exit=1`, **0 bytes on stderr**; v1 state → `found_version 1 / required_version 2` + `escape`; `next` after `done` → same summary, `exit=0` |
+| M-6 | pass | `read-only OK` (sha256 of state + trail identical across `status`); report carried stage, `awaiting: user`, the open gate with its artifact, the 7-cause ledger, policy, `last_action`, `last_defect`, artifacts, `next_command`, `last_event`; the command continued the run (`Proceed anyway` → `invoke_agent`); finished run answered with its summary |
+| M-7 | pass | `[BLOCKING]` → `abort`, reason quotes the question verbatim; `docs_sync` under auto → straight to `done`, trail line `"answer":"Skip","interpretation":"auto policy leaves living docs to the user — 1 document(s) recorded as skipped…","route":"done"`; uncovered gate → `abort` with `stopping rather than guessing`, run dir intact. No fabricated approval anywhere |
+| M-8 | scripted pass | `grep '"$driver"'` → 3 calls: `start --args "$story_rel" --policy auto`, and two `next --run "$run_dir"`; `run_dir` captured from `start` with a hard `return 1` when absent; bare `next` → `{"action":"error","error":"next requires --run <dir>"}` exit 1; `p4_nightly_thin_runner`, `p4_nightly_loop_reaches_done`, `p4_nightly_loop_never_answers_a_gate`, `p4_nightly_argv_contract` all ok |
+
+### Findings (none blocking, all recorded in the tracker's follow-up table)
+
+- **W-1 · an abort leaves no trace in the state.** `Abort` at `plan_approval` returns `action: abort`
+  and writes `"action":"abort"` to `events.jsonl`, but the state keeps `completed: false`,
+  `gate: "plan_approval"` — `status` reports `"running"` and another `next` re-opens the same gate.
+  An aborted run is indistinguishable from a live one without reading the trail.
+- **W-2 · exit code disagrees with this file.** The v1-state refusal exits **1**; M-5 expects
+  `exit 0 on the action's own terms`. Either the file or the code should move; the payload itself
+  (versions + escape) is right.
+- **W-3 · the `escape` command does not run.** It says
+  `` `node scripts/forge-driver.mjs start "<run dir>"` `` and the CLI answers
+  `start requires --args "<value>"`. The form that works is
+  `start --args "<run dir>" --root <project>` — verified: it emits
+  `{"verb":"resume","event":"resumed","found":"artifacts","stage":"coder"}` and rebuilds the gate.
+  A recovery instruction nobody can execute is worse than none, because it is read in a bad moment.
+- **W-4 · `next_command` is cwd-relative** (`node scripts/forge-driver.mjs next --run "<abs>"`).
+  Correct in an installed project, fails when pasted elsewhere. Note, not a defect.
+- **W-5 · the auto abstention still writes `"answer":"Abort"`.** D1's fix routes around the option
+  membership test and the reason text is honest, but the trail line carries `Abort` — a legal label —
+  so an audit of `events.jsonl` alone can still read a policy stop as a chosen answer.
+
+### Two fixture traps worth knowing before you walk this
+
+- The audit file's section headings are `## modified` / `## pending — needs user decision` /
+  `## skipped` / `## design doc`. A file written with `## living docs pending` produces the digest
+  line `docs_pending lists … but docs-updates.md '## pending' has no entry for it` — that is the
+  validator being right about your fixture, not a defect.
+- A `next` with **no** stdin re-emits the gate with its **cached** digest. Editing the artifact does
+  not refresh the digest; answering does. Confirmed by calling `validateDocs` directly on the same
+  run: corrected audit → `{"ok":true,"problems":[]}`, pending line removed → the problem returns.
+
+Merge only with M-1…M-8 and M-9/M-10 checked. Part 1 is done (2026-11-12, record above): M-1…M-7
+pass, M-8's scripted half passes and its real-night half has not been run, M-9/M-10 are not run. OPEN-1 and OPEN-2 were fixed on 2026-10-31
 (`p4_nightly_argv_contract`, `p1_negation_never_approves`) — re-run both scenarios rather than
 trusting this file, and the nightly loop gained an end-to-end test against a stub driver
 (`p4_nightly_loop_reaches_done`, `p4_nightly_loop_never_answers_a_gate`). One limit ships with the

@@ -36,14 +36,16 @@ to `master` only when **all** its ACs are green.
 
 **Current position: P5 complete — every phase is green and the neutrality claim has a run behind it.
 OPEN-1 (nightly) and OPEN-2 (answer interpretation) are **fixed** — see "Pre-merge findings" for the
-closure and the guard tests. What is left before merge: D3 (findings naming only test files route to
-the coder), and running the manual walkthrough.** Pre-merge manual walkthrough:
+closure and the guard tests, and so is **D3** — see F-1 below for `ownerOfFindings()` and its guard.
+**What is left before merge is the manual walkthrough alone.** Pre-merge manual walkthrough:
 `docs/todo/forge-driver-v2-manual-test.md` (M-1…M-11).
 69 / 69 ACs met (P0-1..8, P1-1..14, P2-1..15, P3-1..11, P4-1..12, P5-1..9 — AC-P0-8 closed when
 `forge.json` arrived in P4). **Scenario counts, stated once:** the test plan *planned* 69 (8 + 14 +
-15 + 11 + 12 + 9); 75 are *landed* (8 + 15 + 18 + 11 + 14 + 9) because P2 gained 3 and P1/P4 gained
-1 each beyond the planned ids — two of them on 2026-10-31, `p1_negation_never_approves` and
-`p4_nightly_argv_contract`. Quote the landed number, not the planned one.
+15 + 11 + 12 + 9); **78 are landed** (8 + 15 + 19 + 11 + 16 + 9) because P1 gained 1, P2 gained 4 and
+P4 gained 4 beyond the planned ids — five of them on 2026-10-31, `p1_negation_never_approves`,
+`p2_test_only_findings_route_to_test_writer`, `p4_nightly_argv_contract`,
+`p4_nightly_loop_reaches_done`, `p4_nightly_loop_never_answers_a_gate`. Quote the landed number, not
+the planned one.
 Suite: 161 pass / 0 skipped / 0 fail. Legacy 75/75, contract 8/8, goldens re-baselined for P4 and again
 for P5 (idea-first template wording).
 

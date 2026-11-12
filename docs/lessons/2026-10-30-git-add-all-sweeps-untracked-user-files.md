@@ -29,3 +29,14 @@ For local, unpushed commits: `git reset --soft HEAD~N`, then `git restore --stag
 paths>` — the files return to `??` and stay untouched on disk — then re-commit with explicit paths.
 Splitting the original commits cleanly is not worth the risk when they belong to one phase; one
 commit that says it supersedes N is honest and simpler.
+
+## Corollary: a pathspec commit cannot undo it
+
+`git commit -- <paths>` reads the **worktree**, not the index. After the sweep, committing the same
+paths with an explicit list looks like the way to leave them out — the files are still on disk, so git
+finds no change and says `nothing to commit, working tree clean`, while the staged deletions sit there
+uncommitted. Undo a sweep with `git rm --cached <paths>` then a commit with **no** pathspec.
+
+Six of the user's notes stayed tracked this way for three commits (`9d889b9`, `85d0ea2`) until a
+walkthrough record asked which paths were actually ours. Untracked again in `105cfdd`, content on disk
+untouched.

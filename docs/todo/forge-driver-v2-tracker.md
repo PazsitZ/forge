@@ -1,5 +1,5 @@
 ---
-status: in-progress   # P0–P5 green (161 tests); Part 1 of the manual walkthrough done 2026-11-12 — merge needs Part 2 (M-9/M-10) and one real nightly story
+status: in-progress   # P0–P5 green (161 tests); manual walkthrough: Part 1 and M-9 (pi, live, human gates) done 2026-11-12 — merge needs M-10 (Claude Code host), M-11 sign-off, and one real nightly story
 date: 2026-10-31
 tags: [tracker, workflow, orchestrator, forge-driver]
 source_doc: docs/todo/forge-driver-v2-plan.md
@@ -41,6 +41,11 @@ closure and the guard tests, and so is **D3** — see F-1 below for `ownerOfFind
 2026-11-12: M-1…M-7 pass, M-8's scripted half passes, the record and its quoted evidence are in
 `docs/todo/forge-driver-v2-manual-test.md` — three findings came out of it, F-8 to F-10 below. Left:
 one real nightly story (M-8) and one live run per host with human gates (M-9 pi, M-10 Claude Code).
+**M-9 is done** (2026-11-12): a doc-first run on pi reached `done` with a person answering
+`plan_approval` (Revise then Approve), `review_approval` and `docs_sync` (Apply, then Skip after the
+docs-writer refused to edit its source doc), plus a kill-and-resume. Record:
+`docs/todo/forge-driver-v2-m9-pi-live-run.md`. It produced one documentation fix (pi `tools:` names are
+host vocabulary — the guide now says so) and re-confirmed F-8. Left: M-10, M-11, M-8's real night.
 Pre-merge manual walkthrough: `docs/todo/forge-driver-v2-manual-test.md` (M-1…M-11).
 69 / 69 ACs met (P0-1..8, P1-1..14, P2-1..15, P3-1..11, P4-1..12, P5-1..9 — AC-P0-8 closed when
 `forge.json` arrived in P4). **Scenario counts, stated once:** the test plan *planned* 69 (8 + 14 +

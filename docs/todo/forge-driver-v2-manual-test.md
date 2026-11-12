@@ -395,6 +395,13 @@ under `/tmp/forge-manual/`. Every quoted line below is captured output, not a pa
   not refresh the digest; answering does. Confirmed by calling `validateDocs` directly on the same
   run: corrected audit → `{"ok":true,"problems":[]}`, pending line removed → the problem returns.
 
+**M-9 (pi, live, human policy) is done** — see `docs/todo/forge-driver-v2-m9-pi-live-run.md`.
+`run-20261112-004737` reached `done` on `llama-swap/Qwen3.8-Flash-Next` with three gate kinds answered
+by a person and one gate re-emitted by an agent that declined to edit its own source doc. Two facts
+came out of it: pi's `tools:` front-matter is host vocabulary (fixed in the guide), and an idea-first
+request under a headless host routes to `agent_output_invalid` because a one-shot stage cannot conduct
+the interview — expected, not a defect.
+
 Merge only with M-1…M-8 and M-9/M-10 checked. Part 1 is done (2026-11-12, record above): M-1…M-7
 pass, M-8's scripted half passes and its real-night half has not been run, M-9/M-10 are not run. OPEN-1 and OPEN-2 were fixed on 2026-10-31
 (`p4_nightly_argv_contract`, `p1_negation_never_approves`) — re-run both scenarios rather than

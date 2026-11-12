@@ -83,9 +83,19 @@ a provider you actually run, e.g. `opus` → `llama-swap/planner`, `haiku` → `
 an alias has no local counterpart, delete the `model` line and the child inherits the dispatching
 session's model and thinking level.
 
+The `tools` list is host vocabulary too, and this one fails quietly. A spec written for Claude Code
+lists `Read, Write, Edit, Bash, Glob, Grep, Task, Skill`; pi's built-ins are lowercase `read, bash,
+edit, write` and its nested-dispatch tool is `subagent`. A child spawned with the capitalized names is
+left with none of them, and says so in the transcript rather than in the exit code:
+`Tools unavailable: Read, Glob, Grep, Bash are not present in this session… Available agents: none`.
+A working pi spec therefore reads `tools: read, bash, subagent`.
+
 A stage whose `tools` list dispatches another (planner, coder and docs-writer all call
 `researcher`) must list `subagent` in its own `tools`, because the extension spawns the child with
 `--tools <list>` — a list without it cannot fan out.
+
+Prove the mapping in the host log instead of inferring it from a stalled run:
+`grep -c "Available agents: none" <host log>` — zero across a run means the names resolved.
 
 ## Running a pipeline
 

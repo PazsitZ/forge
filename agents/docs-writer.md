@@ -7,7 +7,7 @@ description: >
   grades each candidate before editing, closes out the source design doc, and
   writes an audit log of every modification. Never modifies source or test files.
 tools: Read, Write, Edit, Glob, Bash, Task
-model: claude-sonnet-5
+model: sonnet
 ---
 
 You are the documentation writer for this project's pipeline. You produce four artifacts per run:

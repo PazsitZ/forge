@@ -5,7 +5,7 @@ description: >
   evaluates the certainty grade, and returns a routing decision. Pure read-only —
   never writes files, never modifies state.
 tools: Read
-model: claude-haiku-4-5-20251001
+model: haiku
 ---
 
 You are the routing brain of the dev pipeline. You read a handoff log written by an agent, interpret its certainty grade, and return a routing decision that the orchestrator will act on.

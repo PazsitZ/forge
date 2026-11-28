@@ -277,6 +277,9 @@ command -v git >/dev/null   || die "git not found"
 [[ -d "$NIGHTLY_DIR" ]]     || die "$NIGHTLY_DIR does not exist"
 git -C "$REPO_ROOT" rev-parse --verify --quiet "${NIGHTLY_BASE}^{commit}" >/dev/null \
     || die "NIGHTLY_BASE=$NIGHTLY_BASE is not a commit here — stories would have no base to branch from"
+# Pinned now, so "what did this story change" cannot drift if the base branch moves during the
+# night — and so a story is measured against the commit it actually started from.
+NIGHTLY_BASE_SHA="$(git -C "$REPO_ROOT" rev-parse "${NIGHTLY_BASE}^{commit}")"
 
 if (( ! DRY_RUN )); then
     check_host >/dev/null \
@@ -415,12 +418,37 @@ run_story() {
         run_dir_rel="docs/workflow/$run_dir_name"
     done
 
-    # Diff and commit list, captured before the worktree goes away.
+    # Nothing else commits. An agent spec ends at "the file is written", and the driver
+    # deliberately owns no git action — so the harness, which owns the worktree's life and death,
+    # commits the story's work before removing the tree. It used to remove it outright, and a
+    # pipeline that had just spent an hour writing files reported `complete` over a branch with
+    # zero commits.
+    #
+    # The story file itself stays out: it lives in .incoming/ and belongs to the queue, not to the
+    # feature branch. Work from a story that did not finish is committed too and labelled as such —
+    # a failed night is exactly when the half-finished tree is worth reading, and the verdict next
+    # to it in the report says so.
+    local commit_subject="nightly: $story_id — $story_title"
+    [[ "$verdict" == "complete" ]] || commit_subject="$commit_subject (pipeline $verdict)"
+    if [[ -d "$worktree" ]] &&
+       git -C "$worktree" add -A -- . ':(exclude)docs/nightly/.incoming' >/dev/null 2>&1 &&
+       ! git -C "$worktree" diff --cached --quiet; then
+        git -C "$worktree" \
+            -c user.name="${GIT_AUTHOR_NAME:-forge nightly}" \
+            -c user.email="${GIT_AUTHOR_EMAIL:-nightly@localhost}" \
+            commit -q -m "$commit_subject" \
+            || { verdict="failed"; reason="the pipeline finished but the work would not commit; the tree is kept at $worktree"; }
+    fi
+
+    # Diff and commit list, captured before the worktree goes away, and measured against the base
+    # the branch was cut from — not against `master`. Measuring against master reported "96 files
+    # changed" for a story that touched two, and it blinded the check below: a branch with no work
+    # still had every commit between master and the base to list.
     local diffstat="" commits=""
     if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
-        diffstat=$(git -C "$REPO_ROOT" diff --shortstat "master...$branch" || true)
-        commits=$(git -C "$REPO_ROOT" log --format='%h %s' "master..$branch" || true)
-        git -C "$REPO_ROOT" diff "master...$branch" \
+        diffstat=$(git -C "$REPO_ROOT" diff --shortstat "$NIGHTLY_BASE_SHA...$branch" || true)
+        commits=$(git -C "$REPO_ROOT" log --format='%h %s' "$NIGHTLY_BASE_SHA..$branch" || true)
+        git -C "$REPO_ROOT" diff "$NIGHTLY_BASE_SHA...$branch" \
             > "$RESULTS_DIR/$story_id.diff" 2>/dev/null || true
     fi
 
@@ -428,8 +456,14 @@ run_story() {
         verdict="empty"; reason="pipeline completed but produced no commits"
     fi
 
-    git -C "$REPO_ROOT" worktree remove --force "$worktree" 2>/dev/null || true
-    git -C "$REPO_ROOT" worktree prune 2>/dev/null || true
+    # Keep the tree only when committing failed: that is the one case where work would otherwise
+    # be destroyed rather than reported.
+    if [[ "$verdict" != "failed" || "$reason" != *"would not commit"* ]]; then
+        git -C "$REPO_ROOT" worktree remove --force "$worktree" 2>/dev/null || true
+        git -C "$REPO_ROOT" worktree prune 2>/dev/null || true
+    else
+        log "   keeping $worktree — the work is uncommitted"
+    fi
     CURRENT_WORKTREE=""
 
     end_epoch=$(date +%s); finished="$(date -Is)"

@@ -782,6 +782,8 @@ const LANDED = {
   p4_nightly_loop_reaches_done: ['N-B2', p4_nightly_loop_reaches_done],
   p4_nightly_loop_never_answers_a_gate: ['N-B2', p4_nightly_loop_never_answers_a_gate],
   p4_nightly_dry_run_changes_nothing: ['F-16', p4_nightly_dry_run_changes_nothing],
+  p4_nightly_commits_the_storys_work: ['F-17', p4_nightly_commits_the_storys_work],
+  p4_nightly_measures_against_nightly_base: ['F-18', p4_nightly_measures_against_nightly_base],
   p4_nightly_argv_contract: ['AC-P4-10', p4_nightly_argv_contract],
   p4_tool_guard: ['AC-P4-11', p4_tool_guard],
   p4_single_machine_property: ['AC-P4-12', p4_single_machine_property],
@@ -921,6 +923,80 @@ function p4_nightly_loop_reaches_done(t) {
 // [F-16] A rehearsal must not consume the thing it rehearses. `--dry-run` created the story's real
 // branch, and a real run refuses to clobber an existing one — so rehearsing a story once silently
 // took it out of every later night, with the reason buried in a line about skipping.
+// A host that does only what an agent spec promises: writes files, reports a result, commits
+// nothing. `bin/fake-claude` commits, which is why the "pipeline done, branch empty" bug survived
+// every test that used it.
+function quietHost(fixture) {
+  const at = path.join(fixture.root, 'bin', 'quiet-host');
+  fs.writeFileSync(at, '#!/usr/bin/env bash\necho "work" >> "$PWD/work.txt"\necho \'{"result":"ok"}\'\n', { mode: 0o755 });
+  return at;
+}
+
+function nightlyRecord(fixture) {
+  const root = path.join(fixture.root, 'docs', 'nightly', 'reports', '.results');
+  for (const day of fs.readdirSync(root)) {
+    const dir = path.join(root, day);
+    for (const name of fs.readdirSync(dir)) {
+      if (name.endsWith('.json')) return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+    }
+  }
+  assert.fail('the nightly wrote no result record');
+}
+
+const gitIn = (root, ...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+
+// [F-17] Nobody else commits. The agent specs end at "the file is written" and the driver owns no
+// git action, so the harness that creates the worktree also has to save its work — it used to
+// `worktree remove --force` and report `complete` over a branch with zero commits.
+function p4_nightly_commits_the_storys_work(t) {
+  const fixture = scratchNightlyRepo(t, [
+    { action: 'invoke_agent', agent: 'coder', task_prompt: 'code it' },
+    { action: 'done' },
+  ]);
+  const res = runNightly({ ...fixture, env: { ...fixture.env, CLAUDE_BIN: quietHost(fixture) } });
+  assert.equal(res.status, 0, `nightly should exit 0:\n${res.stdout}\n${res.stderr}`);
+
+  const subject = gitIn(fixture.root, 'log', '--format=%s', 'master..nightly/S-1').stdout.trim().split('\n');
+  assert.equal(subject.length, 1, `the story should be one commit on its branch, got ${JSON.stringify(subject)}`);
+  assert.match(subject[0], /^nightly: S-1/, `the branch commit should name the story: ${subject[0]}`);
+
+  const files = gitIn(fixture.root, 'ls-tree', '-r', '--name-only', 'nightly/S-1').stdout;
+  assert.match(files, /\bwork\.txt\b/, 'the host wrote work.txt; it must be on the branch');
+  assert.ok(!/docs\/nightly\/\.incoming/.test(files), 'the story file belongs to the queue, not to the branch');
+
+  const record = nightlyRecord(fixture);
+  assert.equal(record.verdict, 'complete', JSON.stringify(record));
+  assert.match(record.diffstat, /1 file changed/, `a one-file story must not report the world: ${record.diffstat}`);
+}
+
+// [F-18] A story is measured against the base it was cut from. The ranges said `master`, so with
+// NIGHTLY_BASE set (the whole point of F-14) the report listed the base's history as the story's
+// work — and `commits` was never empty, so the "completed but produced nothing" check could not
+// fire.
+function p4_nightly_measures_against_nightly_base(t) {
+  const fixture = scratchNightlyRepo(t, [
+    { action: 'invoke_agent', agent: 'coder', task_prompt: 'code it' },
+    { action: 'done' },
+  ]);
+  fs.writeFileSync(path.join(fixture.root, 'unrelated.txt'), 'history that is not this story\n');
+  gitIn(fixture.root, 'add', 'unrelated.txt');
+  gitIn(fixture.root, '-c', 'user.email=fixture@example.com', '-c', 'user.name=fixture',
+    'commit', '-qm', 'a commit on the base only');
+  gitIn(fixture.root, 'branch', 'other-base');
+
+  const res = runNightly({ ...fixture, env: { ...fixture.env, NIGHTLY_BASE: 'other-base', CLAUDE_BIN: quietHost(fixture) } });
+  assert.equal(res.status, 0, `nightly should exit 0:\n${res.stdout}\n${res.stderr}`);
+
+  const record = nightlyRecord(fixture);
+  assert.equal(record.verdict, 'complete', JSON.stringify(record));
+  assert.equal(record.commits.length, 1,
+    `only the story's own commit belongs here: ${JSON.stringify(record.commits)}`);
+  assert.ok(!record.commits.some((c) => c.includes('a commit on the base only')),
+    'base history must not be reported as the story work');
+  assert.match(record.diffstat, /1 file changed/, `the story changed one file: ${record.diffstat}`);
+  assert.ok(!record.diffstat.match(/unrelated/), 'the diff is the story, not the base');
+}
+
 function p4_nightly_dry_run_changes_nothing(t) {
   const fixture = scratchNightlyRepo(t, [{ action: 'done' }]);
   const dry = spawnSync('bash', [path.join(fixture.root, 'scripts', 'nightly', 'nightly-forge.sh'), '--dry-run'], {

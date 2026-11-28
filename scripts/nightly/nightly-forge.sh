@@ -363,13 +363,16 @@ run_story() {
         || { log "   worktree creation failed"; return 1; }
     CURRENT_WORKTREE="$worktree"
 
-    # .claude / .pi (agents, commands, hooks), .venv and .env are all gitignored, so a
-    # fresh worktree has none of them — and a host with no agent definitions answers
+    # .claude / .pi (agents, commands, hooks), .venv and .env are host environment, not story
+    # work, so a fresh worktree has none of them — and a host with no agent definitions answers
     # "unknown agent" for every stage. data/ is deliberately NOT symlinked: it is
     # only partly gitignored, so a symlink would end up committed by `git add -A`,
-    # and DATA_ROOT points elsewhere anyway.
+    # and DATA_ROOT points elsewhere anyway. The same argument covers the links themselves: git
+    # ignores .claude, .pi and .env, but a project that does not ignore .venv would get the
+    # harness's symlink into the story commit, so the list is named once and unstaged there.
+    HARNESS_LINKS=(.claude .pi .venv .env)
     local link
-    for link in .claude .pi .venv .env; do
+    for link in "${HARNESS_LINKS[@]}"; do
         if [[ -e "$REPO_ROOT/$link" ]]; then
             ln -sfn "$REPO_ROOT/$link" "$worktree/$link"
         fi
@@ -430,14 +433,23 @@ run_story() {
     # to it in the report says so.
     local commit_subject="nightly: $story_id — $story_title"
     [[ "$verdict" == "complete" ]] || commit_subject="$commit_subject (pipeline $verdict)"
-    if [[ -d "$worktree" ]] &&
-       git -C "$worktree" add -A -- . ':(exclude)docs/nightly/.incoming' >/dev/null 2>&1 &&
-       ! git -C "$worktree" diff --cached --quiet; then
-        git -C "$worktree" \
-            -c user.name="${GIT_AUTHOR_NAME:-forge nightly}" \
-            -c user.email="${GIT_AUTHOR_EMAIL:-nightly@localhost}" \
-            commit -q -m "$commit_subject" \
-            || { verdict="failed"; reason="the pipeline finished but the work would not commit; the tree is kept at $worktree"; }
+    if [[ -d "$worktree" ]]; then
+        # `add` takes no pathspec. Naming a path here — even inside `:(exclude)` — makes git check
+        # it against .gitignore and exit 1 when it is ignored, and `docs/nightly` always is: that is
+        # how this step committed nothing on the first night it ran, on a story with three files
+        # written. Queue paths are therefore staged with everything and unstaged after. Errors go to
+        # a file for the same reason — sending them to /dev/null is what made the silence readable
+        # as "no changes".
+        local git_log="$RESULTS_DIR/$story_id.git.log"
+        if git -C "$worktree" add -A >>"$git_log" 2>&1 &&
+           git -C "$worktree" reset -q -- docs/nightly "${HARNESS_LINKS[@]}" >>"$git_log" 2>&1 &&
+           ! git -C "$worktree" diff --cached --quiet; then
+            git -C "$worktree" \
+                -c user.name="${GIT_AUTHOR_NAME:-forge nightly}" \
+                -c user.email="${GIT_AUTHOR_EMAIL:-nightly@localhost}" \
+                commit -q -m "$commit_subject" >>"$git_log" 2>&1 \
+                || { verdict="failed"; reason="the pipeline finished but the work would not commit; the tree is kept at $worktree"; }
+        fi
     fi
 
     # Diff and commit list, captured before the worktree goes away, and measured against the base

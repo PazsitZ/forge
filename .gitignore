@@ -10,6 +10,10 @@ __pycache__/
 # worktree, so a secret here would sit inside the tree an unattended agent edits and commits from.
 .env
 
+# The interpreter environment, for the same reason: the nightly symlinks `.venv` into every story
+# worktree, and a pattern without a trailing slash is needed because the link is a file to git.
+.venv
+
 # Developing the forge generates a lot of text that is not documentation a reader follows: run
 # directories, nightly logs, per-change entries and self-improvement notes. They stay on disk and
 # out of git. What *is* versioned is the README-like material — the root README, `docs/` guides,

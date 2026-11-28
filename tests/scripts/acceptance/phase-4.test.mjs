@@ -862,6 +862,23 @@ echo '{"result":"ok"}'
 
   write('docs/nightly/S-1.md', '---\nid: S-1\ntitle: Test story\npriority: 1\nstatus: pending\n---\n\nGoal.\n');
 
+  // The fixture's ignore rules mirror the real repo's, because that is where the two had drifted
+  // apart: the real `docs/nightly` is ignored and the fixture's was not, so a commit step that only
+  // fails on an ignored path passed here and did nothing on a live night.
+  write('.venv/lib.txt', 'an interpreter environment the nightly links into the worktree\n');
+  write('.gitignore', [
+    '.claude',
+    '.pi',
+    '.env',
+    '.venv',
+    '__pycache__/',
+    '/docs/workflow/',
+    '/docs/nightly/*',
+    '!/docs/nightly/README.md',
+    '!/docs/nightly/_TEMPLATE.md',
+    '',
+  ].join('\n'));
+
   const git = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
   git('init', '-q', '-b', 'master');
   git('config', 'user.email', 'fixture@example.com');
@@ -963,6 +980,9 @@ function p4_nightly_commits_the_storys_work(t) {
   const files = gitIn(fixture.root, 'ls-tree', '-r', '--name-only', 'nightly/S-1').stdout;
   assert.match(files, /\bwork\.txt\b/, 'the host wrote work.txt; it must be on the branch');
   assert.ok(!/docs\/nightly\/\.incoming/.test(files), 'the story file belongs to the queue, not to the branch');
+  // The wrapper symlinks .venv/.claude/.pi/.env into every worktree. Whatever git ignores, a link
+  // the harness put there is not something this story wrote, and it must not ride along.
+  assert.ok(!/(^|\n)\.venv/.test(files), `the harness's own .venv link landed in the story commit:\n${files}`);
 
   const record = nightlyRecord(fixture);
   assert.equal(record.verdict, 'complete', JSON.stringify(record));

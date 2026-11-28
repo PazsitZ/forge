@@ -782,6 +782,7 @@ const LANDED = {
   p4_nightly_loop_reaches_done: ['N-B2', p4_nightly_loop_reaches_done],
   p4_nightly_loop_never_answers_a_gate: ['N-B2', p4_nightly_loop_never_answers_a_gate],
   p4_nightly_dry_run_changes_nothing: ['F-16', p4_nightly_dry_run_changes_nothing],
+  p4_nightly_reports_killed_calls: ['F-19', p4_nightly_reports_killed_calls],
   p4_nightly_commits_the_storys_work: ['F-17', p4_nightly_commits_the_storys_work],
   p4_nightly_measures_against_nightly_base: ['F-18', p4_nightly_measures_against_nightly_base],
   p4_nightly_argv_contract: ['AC-P4-10', p4_nightly_argv_contract],
@@ -813,7 +814,9 @@ function scratchNightlyRepo(t, actions) {
 
   // The wrapper resolves the repo from its own location, so the fixture is a repo.
   fs.mkdirSync(path.join(root, 'scripts', 'nightly'), { recursive: true });
-  for (const name of ['nightly-forge.sh', 'story.py', 'report.py']) {
+  // `cost.py` belongs here too: the loop calls it to meter every story, and a fixture without it
+  // swallowed a python error on each run while still reporting "$0.0000 metered".
+  for (const name of ['nightly-forge.sh', 'story.py', 'report.py', 'cost.py']) {
     fs.copyFileSync(path.join(NIGHTLY_SRC, name), path.join(root, 'scripts', 'nightly', name));
   }
   write('scripts/nightly/nightly-settings.json', '{}\n');
@@ -965,6 +968,36 @@ const gitIn = (root, ...args) => spawnSync('git', ['-C', root, ...args], { encod
 // [F-17] Nobody else commits. The agent specs end at "the file is written" and the driver owns no
 // git action, so the harness that creates the worktree also has to save its work — it used to
 // `worktree remove --force` and report `complete` over a branch with zero commits.
+// [F-19] `timeout` wraps each host call inside `run_pipeline`, so a killed call never reaches the
+// story-level status — the driver is what decides a missing handoff, usually a retry. Right, but it
+// left the report silent: on the 2026-11-28 night two 25-minute test-writer calls were killed and the
+// morning read a long story and nothing else, while the `timed-out` verdict in the case block sat
+// unreachable.
+function p4_nightly_reports_killed_calls(t) {
+  const fixture = scratchNightlyRepo(t, [
+    { action: 'invoke_agent', agent: 'coder', task_prompt: 'code it' },
+    { action: 'done' },
+  ]);
+  const slow = path.join(fixture.root, 'bin', 'slow-host');
+  // Writes and commits, then hangs: the shape of a host that finished the edit and never printed.
+  // Every call hangs, so the count is fixed at two (start's action and the scripted one) and the run
+  // needs no state of its own to be deterministic.
+  fs.writeFileSync(slow, `#!/usr/bin/env bash
+echo "work" >> "$PWD/work.txt"
+git add work.txt >/dev/null 2>&1
+git -c user.email=nightly@example.com -c user.name=nightly commit -qm "slow work" || true
+sleep 8
+`, { mode: 0o755 });
+
+  const res = runNightly({ ...fixture, env: { ...fixture.env, CLAUDE_BIN: slow, STORY_TIMEOUT: '1s' } });
+  assert.equal(res.status, 0, `a killed call must not decide the story on its own:\n${res.stdout}\n${res.stderr}`);
+  assert.match(res.stdout, /host call 1 killed at STORY_TIMEOUT=1s/, `the loop never said a call was killed:\n${res.stdout}`);
+
+  const record = nightlyRecord(fixture);
+  assert.equal(record.verdict, 'complete', `the driver reached done, so the story is complete: ${JSON.stringify(record)}`);
+  assert.match(record.reason, /2 of 2 host calls killed at STORY_TIMEOUT=1s/, JSON.stringify(record));
+}
+
 function p4_nightly_commits_the_storys_work(t) {
   const fixture = scratchNightlyRepo(t, [
     { action: 'invoke_agent', agent: 'coder', task_prompt: 'code it' },

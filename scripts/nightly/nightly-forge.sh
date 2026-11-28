@@ -400,9 +400,16 @@ run_story() {
         case "$exit_code" in
             0)       verdict="complete" ;;
             2)       verdict="failed"; reason="a gate reached the run under --policy auto, which refuses to answer gates — events.jsonl names it" ;;
-            124|137) verdict="timed-out"; reason="exceeded STORY_TIMEOUT=$STORY_TIMEOUT" ;;
+            # No `124` case here, which used to promise a `timed-out` verdict that could never happen:
+            # `timeout` wraps each call inside run_pipeline, so what comes back is the driver's status.
             *)       verdict="failed"; reason="pipeline exited $exit_code: $(tail -c 400 "$err_log" | tr '\n' ' ')" ;;
         esac
+
+        if (( PIPELINE_TIMEOUT_CALLS > 0 )); then
+            local noun="calls"; (( PIPELINE_CALLS == 1 )) && noun="call"
+            local note="$PIPELINE_TIMEOUT_CALLS of $PIPELINE_CALLS host $noun killed at STORY_TIMEOUT=$STORY_TIMEOUT"
+            reason="${reason:+$reason; }$note"
+        fi
     fi
 
     # Cost is no longer reported per story. It used to come from the single `claude -p`
@@ -561,6 +568,12 @@ sum_cost() {
 
 run_pipeline() {
     local worktree="$1" story_rel="$2" err_log="$3"
+    # How many host calls this story made, and how many `timeout` killed. A killed call is not a
+    # verdict — the driver sees no handoff and decides what that means, usually a retry — but two
+    # 25-minute calls that returned nothing is most of a night, and the morning report has to say so
+    # instead of showing a story that merely took three hours.
+    PIPELINE_CALLS=0
+    PIPELINE_TIMEOUT_CALLS=0
     local driver="$worktree/scripts/forge-driver.mjs"
     local out action agent prompt run_dir waits=0 turns=0
 
@@ -593,8 +606,14 @@ run_pipeline() {
                 log "   [$turns] $agent"
                 argv=()
                 host_argv argv "$prompt"
+                PIPELINE_CALLS=$(( PIPELINE_CALLS + 1 ))
+                local call_status=0
                 ( cd "$worktree" && timeout --signal=TERM --kill-after=60s "$STORY_TIMEOUT" \
-                    "${argv[@]}" ) >> "$err_log" 2>&1
+                    "${argv[@]}" ) >> "$err_log" 2>&1 || call_status=$?
+                if [[ "$call_status" == 124 || "$call_status" == 137 ]]; then
+                    PIPELINE_TIMEOUT_CALLS=$(( PIPELINE_TIMEOUT_CALLS + 1 ))
+                    log "   host call $PIPELINE_CALLS killed at STORY_TIMEOUT=$STORY_TIMEOUT"
+                fi
                 # An agent that crashed still left something in the run directory, and
                 # the driver is what decides what a missing or broken handoff means.
                 # Pre-empting that judgement here would be pipeline logic.

@@ -96,6 +96,9 @@ export const EVENT_KEYS = [
   'gate',
   'template',
   'answer',
+  // Set when a policy stopped a run because it has no rule for the gate. `answer` is dropped from
+  // a record when it is null, so without this field an abstention and a plain stop look identical.
+  'abstained',
   'interpretation',
   'route',
   'rework',

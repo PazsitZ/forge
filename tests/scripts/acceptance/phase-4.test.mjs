@@ -363,6 +363,35 @@ function p4_auto_no_guessing() {
     assert.ok(last.reason.includes(option), `the abort must list the real option "${option}"`);
   }
 
+  // F-10 — and the record must not contradict it. The abstention used to be written as
+  // `"answer":"Abort"`, a legal label at this gate, so anyone auditing events.jsonl alone read a
+  // machine that gave up as a decision somebody made. The route is still abort; the line says no
+  // person and no rule chose it.
+  const trail = eventsOf(unsure.runDir).filter((e) => e.gate === GATE_ID.coder_unsure);
+  assert.ok(trail.length, 'the abstention belongs in the trail');
+  assert.ok(trail.some((l) => l.abstained === true), 'the trail must name the abstention as such');
+  for (const line of trail) {
+    // The emitter drops a null `answer`, so "no option was chosen" is exactly "no answer key".
+    assert.ok(!('answer' in line), `an abstention must record no option: ${JSON.stringify(line)}`);
+    assert.match(String(line.interpretation), /no rule for gate/, 'and say why the run stopped');
+  }
+
+  // R-P4-6 shows a human what `auto` would have done at their gate. Where auto has no rule, that
+  // preview must not appear as an option the person was offered.
+  const humanRun = runScenario(
+    [
+      { handoff: 'planner', payload: { ...SURE } },
+      // A human has to clear the plan gate first; `auto` cleared it on its own in the run above.
+      { answer: OPTION.APPROVE },
+      { handoff: 'coder', payload: { status: 'done', certainty: 'dont-know', concern: 'two call sites disagree about who closes the handle' } },
+    ],
+    { policy: POLICY.HUMAN },
+  );
+  const shown = humanRun.steps.map((s) => s.action).find((a) => a.gate === GATE_ID.coder_unsure);
+  assert.ok(shown, 'a human run must reach the coder_unsure gate');
+  assert.equal(shown.auto?.abstained, true, 'the preview must say auto abstained');
+  assert.equal(shown.auto?.choice ?? null, null, 'an abstaining preview must not name an option');
+
   // Unit: the gates a scripted run cannot reach, plus one that does not exist. A gate
   // invented by a future phase must abort rather than fall through to a default.
   for (const id of [GATE_ID.rework_cap, GATE_ID.agent_output_invalid, GATE_ID.coder_unsure, 'coder_user_fix', 'a_gate_invented_next_phase']) {

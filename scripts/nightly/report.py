@@ -110,7 +110,13 @@ def gate_rows(events: list[dict]) -> list[dict]:
         rows.append({
             "gate": e["gate"],
             "answer": e.get("answer") or "",
-            "by": "auto" if policy.startswith("auto") else ("human" if e.get("answer") else "—"),
+            # An abstention has no answer to show, so the `by` column carries the fact instead: a
+            # blank answer alone cannot tell "nobody chose" from "the record lost the value".
+            "by": (
+                "auto — abstained"
+                if e.get("abstained")
+                else "auto" if policy.startswith("auto") else ("human" if e.get("answer") else "—")
+            ),
             "reason": (policy.split(":", 1)[1] if ":" in policy else ""),
             "override": bool(e.get("override")),
             "rework": e.get("rework") or "",

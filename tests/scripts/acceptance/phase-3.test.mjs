@@ -10,6 +10,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -603,6 +604,29 @@ function p3_v1_refused() {
   const statusRes = drive('status', { run: host.runDir, cwd: host.cwd });
   assert.equal(statusRes.status, 1);
   assert.equal(statusRes.json.action, 'error');
+
+  // F-9 — the escape has to run, not merely read well. It used to say `start "<dir>"`, which the
+  // parser refused with `start requires --args "<value>"`, so the one sentence a locked-out user
+  // types verbatim named a command that does not exist. Rebuild the state from artifacts by
+  // executing the emitted string, quotes and all.
+  const escaper = hostCwd();
+  // The escape is written relative to the project root, because that is where an installed project
+  // finds its driver. The temp tree is not one, so the fixture makes it one rather than quietly
+  // rewriting the command to an absolute path the user would never be told.
+  fs.symlinkSync(path.join(REPO, 'scripts'), path.join(escaper, 'scripts'), 'dir');
+  const built = runScenario([{ handoff: 'planner', payload: { status: 'done', certainty: 'sure' } }], { cwd: escaper });
+  const escState = path.join(built.runDir, RUN_FILES.STATE);
+  fs.writeFileSync(escState, JSON.stringify({ ...JSON.parse(fs.readFileSync(escState, 'utf8')), version: 1 }), 'utf8');
+  const refusal = drive('next', { run: built.runDir, cwd: escaper });
+  const command = (String(refusal.json.escape).match(/`([^`]+)`/) || [])[1];
+  assert.ok(command, `the escape must carry a runnable command: ${refusal.json.escape}`);
+  fs.rmSync(escState);
+  const recovered = spawnSync(command, { cwd: escaper, encoding: 'utf8', shell: true });
+  const recoveredJson = JSON.parse(recovered.stdout.trim().split('\n').at(-1) || '{}');
+  assert.equal(recovered.status, 0, `the escape must exit 0, said: ${recovered.stdout}${recovered.stderr}`);
+  assert.notEqual(recoveredJson.action, 'error', `the escape must resume, not refuse again: ${recovered.stdout}`);
+  assert.ok([ACTIONS.INVOKE_AGENT, ACTIONS.ASK_USER, ACTIONS.DONE].includes(recoveredJson.action),
+    `resume must continue the run, got ${JSON.stringify(recoveredJson)}`);
 
   // A current file loads: the refusal is about version, not about this driver hating state.
   const fine = new Host();

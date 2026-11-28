@@ -80,7 +80,10 @@ export function loadStateOrRefusal(runDir) {
       // R-P3-6: the way out is the run's own artifacts, so the escape names the verb
       // that rebuilds from them and the one edit it needs (renaming, never editing the
       // ledger by hand — the budgets are the point of the file).
-      refusal.escape = `move or delete ${statePath(runDir)}, then run \`${CLI_COMMAND} start "${runDir}"\` — resume rebuilds the state from the artifacts already in the run directory`;
+      // F-9: this string is typed verbatim by whoever is locked out of a run, so it has to be the
+      // grammar the parser accepts — `start "<dir>"` was not ("start requires --args"). The form
+      // below is the one that was run end to end: state moved aside, resume rebuilt from artifacts.
+      refusal.escape = `move or delete ${statePath(runDir)}, then run \`${CLI_COMMAND} start --args "${runDir}"\` from the project root — resume rebuilds the state from the artifacts already in the run directory`;
     }
     return { refusal };
   }

@@ -180,7 +180,13 @@ function policyAnswer(state, action) {
   action.policy = state.policy || POLICY.HUMAN;
   try {
     const preview = policyAuto.resolve(gateDescriptor(state, gateName, action));
-    action.auto = { choice: preview.choice, reason: preview.reason };
+    // Same rule as the trail: where auto has no rule, the preview says it abstained rather than
+    // showing "Abort" as the option a person would have been offered.
+    action.auto = {
+      choice: preview.abort ? null : preview.choice,
+      ...(preview.abort ? { abstained: true } : {}),
+      reason: preview.reason,
+    };
   } catch {
     // A preview is a courtesy: a policy that cannot produce one for a human run has
     // no business being shown, and it must not replace the gate itself.
@@ -204,10 +210,14 @@ function resolveWith(state, gateName, action, policy) {
   if (!resolution || !resolution.choice) return null;
 
   const option = resolution.choice;
+  // F-10: an abstention is not an answer. "Abort" is a legal label at most gates, so a trail line
+  // carrying it let an audit of events.jsonl alone read "the run was stopped by a decision" where
+  // the machine actually said it had no rule. The route is still abort; the record says nobody chose.
   trace({
     policy: POLICY.AUTO,
     gate: gateName,
-    answer: option,
+    answer: resolution.abort ? null : option,
+    ...(resolution.abort ? { abstained: true } : {}),
     interpretation: resolution.reason,
     ...(descriptor.certaintyOverride ? { override: true } : {}),
   });

@@ -135,7 +135,7 @@ project root. The driver owns all routing — forge does not fall back to LLM-dr
 | Host | Files go in | Host contract | Status |
 |------|-------------|---------------|--------|
 | Claude Code | `.claude/` | [`scripts/prompts/executors/claude.md`](../../scripts/prompts/executors/claude.md) | supported |
-| GitHub Copilot | `.github/` | none — `commands/forge.md`'s appendix *is* the contract | supported; no executor template, no `curate-learnings` transcripts |
+| GitHub Copilot | `.github/` | none — `commands/forge.md`'s appendix *is* the contract | **planned** — no executor template and no run on this host yet; the driver and gate logic are host-neutral, the host loop has not been exercised there |
 | pi | `.pi/` + global subagent extension | [`scripts/prompts/executors/pi.md`](../../scripts/prompts/executors/pi.md) | reference host — neutrality tested here, committed example run |
 
 A host provides three things: a shell, a way to dispatch a named subagent, a way to show you a

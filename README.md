@@ -8,9 +8,10 @@
 
 Forge turns a task description or a design document into reviewed, tested, documented code.
 A planner, coder, qa-reviewer, test-writer and docs-writer work the task in sequence; you approve
-the plan and the review findings before either moves on. A dispatcher agent reads each agent's
-handoff log and decides what runs next — the routing rules are written down in one place instead of
-invented per run, so the fifth change of your day follows the same protocol as the first.
+the plan and the review findings before either moves on. A driver script reads each agent's handoff
+log and decides what runs next — the routing rules are code in one place
+(`scripts/forge-driver.mjs`) rather than prose a model rereads and reinterprets, so the fifth change
+of your day follows the same protocol as the first.
 
 It is markdown: seven agents, one orchestrator (`commands/forge.md`), four skills. Nothing to
 compile, no runtime dependency, no service. Language- and framework-agnostic — four placeholders
@@ -52,9 +53,10 @@ you, and the docs-writer asks rather than guessing at a document it is unsure ab
   an artifact.
 - **A protocol instead of a reroll.** Every stage has a written contract — what it reads, what it
   writes, what it may never touch (the coder writes no test files, the reviewer edits nothing). The
-  orchestrator may not implement anything itself; caught doing that, it recovers via the dispatcher.
+  orchestrator may not implement anything itself; caught doing that, it hands the run back to the
+  driver, which names the stage that has to repair the artifact.
 - **Uncertainty is surfaced, not averaged out.** Each handoff log carries a certainty grade. The
-  dispatcher routes `sure` work silently and stops at everything else.
+  driver routes `sure` work silently and stops at everything else.
 - **A run leaves a record** — plan, one handoff log per stage, review findings, documentation audit
   log, in one directory. Which is also what lets you resume an interrupted run.
 
@@ -103,7 +105,11 @@ that you invoke with the task as its argument.
 <target>/
   agents/
     planner.md  coder.md  qa-reviewer.md  test-writer.md
-    docs-writer.md  dispatcher.md  researcher.md
+    docs-writer.md  researcher.md
+  scripts/
+    forge-driver.mjs         ← the router: four verbs, one JSON action each
+    prompts/                 ← the text each stage is invoked with
+    forge/                   ← driver modules (state, gates, validators, policies)
   commands/forge.md          ← Claude Code; Copilot: under agents/
   skills/
     interview-me/  design-doc/  explore-space/
@@ -118,8 +124,8 @@ Then:
    to delete when a concept does not apply. Leave the *runtime* tokens (`{ts}`, `{feature}`, …)
    alone — the pipeline fills those at run time.
 2. Match each agent's `model:` frontmatter to what your provider offers: planner on a deep-thinking
-   model; coder, qa-reviewer, test-writer and docs-writer on a smart one; dispatcher and researcher
-   on a fast, cheap one.
+   model; coder, qa-reviewer, test-writer and docs-writer on a smart one; the researcher on a fast,
+   cheap one.
 3. Run `/forge`.
 
 ---
@@ -151,7 +157,7 @@ pending your decision.
 | ✋ | *approval gate* | You review the findings before tests are written |
 | 4 | **test-writer** | Writes and runs tests; escalates source bugs to the coder |
 | 5 | **docs-writer** | Changelog entry in `{docs-dir}/changes`, syncs living docs in `{living-docs-dir}`, closes out the source design doc |
-| — | **dispatcher** | Runs after every stage: reads the handoff log, returns the routing decision |
+| — | **driver** | Not an agent: `scripts/forge-driver.mjs` reads each handoff log and returns the next action |
 
 **The approval gates always run** — they are not certainty-gated. You can approve, ask for a fix
 (the stage re-runs with your instruction), or abort.
@@ -163,8 +169,9 @@ answer codebase questions without polluting their own context.
 
 ## Routing and certainty grades
 
-Every handoff log opens with a JSON block carrying a `certainty` field. The dispatcher reads it and
-returns a decision; the orchestrator executes that decision and nothing else:
+Every handoff log opens with a JSON block carrying a `certainty` field. The driver parses it and
+returns one action — `invoke_agent`, `ask_user`, `wait`, `done`, `abort`; the host carries out that
+action and nothing else:
 
 | Grade | Action |
 |-------|--------|
@@ -172,7 +179,8 @@ returns a decision; the orchestrator executes that decision and nothing else:
 | `unsure` | Pauses and surfaces a question to you |
 | `dont-know` | Pauses and tells you what information is missing |
 
-The dispatcher is read-only: it never writes a file and never implements work. Escalation is capped
+The driver is not a model: it writes no code and touches no source file, only its own state and run
+artifacts. Nothing routes by a model's reading of prose. Escalation is capped
 at **three loops on any single stage** — after that the pipeline surfaces to you regardless of
 certainty, with the reason and the offending findings.
 
@@ -264,10 +272,9 @@ agents/
   qa-reviewer.md    reviews code, writes review-findings.md
   test-writer.md    writes and runs tests, escalates source bugs
   docs-writer.md    changelog entry + living-doc sync, never touches source files
-  dispatcher.md     routing brain — read-only, never writes files
   researcher.md     read-only codebase explorer, context discarded on return
 commands/
-  forge.md          /forge — the orchestrator: sequence, gates, escalation
+  forge.md          /forge — the orchestrator: asks the driver what runs next and relays it
 skills/             see the Skills table above
 assets/
   pipeline-light.svg  pipeline-dark.svg   the diagram above
@@ -276,12 +283,16 @@ bootstrap.md        placeholder guide for setting up a new project
 
 ---
 
-## In development
+## Release status
 
-Routing is being moved out of the dispatcher agent into a small script, so stage transitions, loop
-caps and recovery stop depending on how a model reads prose. It also brings an unattended mode and an
-install health check. **Not released** — there is no install path for it yet, and nothing in this
-README describes it.
+This branch runs the script driver: routing, loop caps, gates and recovery are code, with an
+unattended mode and an install health check beside them. It is **not released** — there is no install
+path for it yet. The parts this README does not cover (driver layers, per-host install layouts, the
+unattended policy) are quarantined under
+[`docs/unreleased/`](docs/unreleased/README.md) until the release swap.
+
+Released routing lives on `master`, where a routing *agent* still reads each handoff log and
+prose decides what runs next.
 
 ---
 

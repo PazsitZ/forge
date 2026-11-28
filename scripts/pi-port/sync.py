@@ -82,7 +82,7 @@ HOST_NOTE = """
 PROMPT_PROTOCOL = """
 ## pi invocation protocol
 
-- Every agent and dispatcher call goes through the `subagent` tool:
+- Every sub-agent call goes through the `subagent` tool:
   `{ agent: "<name>", task: "<task text below, verbatim>", agentScope: "both" }`.
   Substitute only the run directory and the `{...}` values this document tells you to.
 - Parallel calls use `tasks: [{ agent, task }, …]`.
@@ -140,7 +140,7 @@ TEXT_RULES: list[tuple[re.Pattern[str], str]] = [
             r"- \*\*USER INTERACTION\*\*:.*?(?=\n\n|\Z)", re.S
         ),
         "- **USER INTERACTION**: whenever you need user input (approval gates, `ask_user` "
-        "dispatcher decisions, escalations) you MUST call the `ask_user_question` tool with "
+        "actions, escalations) you MUST call the `ask_user_question` tool with "
         "structured options — plain-text prompts get skipped or misread.",
     ),
 ]
@@ -279,9 +279,7 @@ def build_prompts(out: Path) -> None:
             (HERE / "commands" / "bughunt.md").read_text(),
             agent_name="bughunt",
             insert_after="You never write code, tests, or patches yourself.",
-            insert_text=PROMPT_PROTOCOL.replace("agent and dispatcher call", "agent call").strip(
-                "\n"
-            ),
+            insert_text=PROMPT_PROTOCOL.strip("\n"),
         )
     )
 

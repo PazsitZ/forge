@@ -349,7 +349,32 @@ def story_section(s: dict, diff_link: str | None, date: str) -> list[str]:
 
 # ------------------------------------------------------------ exec summary --
 
-def executive_summary(stories: list[dict], repo: Path, claude_bin: str) -> str:
+def host_summary_argv(host: str, host_bin: str, host_model: str, prompt: str) -> list[str]:
+    """The unattended argv for one headless summariser call, per host.
+
+    Mirrors `host_argv()` in nightly-forge.sh: same binaries, same unattended flags. Kept
+    here rather than passed in as one string because a list cannot silently split wrong.
+    """
+    if host == "claude":
+        return [host_bin, "-p", prompt, "--permission-mode", "dontAsk",
+                "--allowedTools", "", "--output-format", "json"]
+    if host == "pi":
+        argv = [host_bin, "-p", "--no-session"]
+        if host_model:
+            argv += ["--model", host_model]
+        return argv + ["--", prompt]
+    raise ValueError(f"unsupported host: {host}")
+
+
+def host_summary_text(host: str, done) -> str:
+    """Pull the prose out of a host response. Claude wraps it in a JSON envelope; pi prints it."""
+    if host == "claude":
+        return json.loads(done.stdout).get("result", "").strip()
+    return done.stdout.strip()
+
+
+def executive_summary(stories: list[dict], repo: Path, host: str, host_bin: str,
+                     host_model: str = "") -> str:
     """One extra headless call for triage prose. Never blocks the report."""
     digest = json.dumps([
         {
@@ -379,15 +404,14 @@ def executive_summary(stories: list[dict], repo: Path, claude_bin: str) -> str:
 
     try:
         done = subprocess.run(
-            [claude_bin, "-p", prompt, "--permission-mode", "dontAsk",
-             "--allowedTools", "", "--output-format", "json"],
+            host_summary_argv(host, host_bin, host_model, prompt),
             cwd=repo, capture_output=True, text=True, timeout=300, check=False,
         )
         if done.returncode != 0:
-            return f"_Executive summary unavailable — claude exited {done.returncode}._"
-        return json.loads(done.stdout).get("result", "").strip() or \
+            return f"_Executive summary unavailable — {host} exited {done.returncode}._"
+        return host_summary_text(host, done) or \
             "_Executive summary unavailable — empty response._"
-    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, ValueError) as exc:
         return f"_Executive summary unavailable — {type(exc).__name__}._"
 
 
@@ -397,7 +421,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--date", required=True)
     ap.add_argument("--repo", required=True, type=Path)
-    ap.add_argument("--claude-bin", default="claude")
+    ap.add_argument("--host", default="claude", choices=["claude", "pi"],
+                    help="agent CLI the run drove; decides the summariser's flags")
+    ap.add_argument("--host-bin", default=None,
+                    help="path to the host CLI (default: the host's own name)")
+    ap.add_argument("--host-model", default="", help="model pattern, for hosts that take one")
+    # Superseded by --host-bin, kept so an older wrapper or timer unit still resolves.
+    ap.add_argument("--claude-bin", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--no-summary", action="store_true",
                     help="skip the LLM executive summary")
     args = ap.parse_args()
@@ -447,7 +477,8 @@ def main() -> int:
     if args.no_summary:
         doc.append("_Executive summary skipped._")
     else:
-        doc.append(executive_summary(stories, repo, args.claude_bin))
+        host_bin = args.host_bin or args.claude_bin or {"claude": "claude", "pi": "pi"}[args.host]
+        doc.append(executive_summary(stories, repo, args.host, host_bin, args.host_model))
     doc += ["", "_Written by an LLM from the record below; the tables are "
             "generated mechanically._", "", "## At a glance", ""]
 

@@ -466,6 +466,75 @@ function p5_host_checklist_matches_doctor() {
   assert.deepEqual([...reported].sort(), [...checks].sort(), 'doctor reports a different check set than the contract declares');
 }
 
+/**
+ * [F-6] The nightly drives a host, not a hard-coded CLI.
+ *
+ * `nightly-forge.sh` named `claude` and its flags inside the story loop, so the unattended
+ * path could only be tested by waiting for a night on one machine — and a machine with the
+ * wrong CLI logged out produced morning logs, not a failure at start. The host is now a
+ * profile the script can be asked about, which is what makes an unattended run anywhere other
+ * than Claude Code testable at all.
+ */
+function p5_nightly_host_profile() {
+  const script = path.join(REPO, 'scripts', 'nightly', 'nightly-forge.sh');
+  const printHost = (env = {}) => {
+    const res = spawnSync('bash', [script, '--print-host'], {
+      cwd: REPO,
+      encoding: 'utf8',
+      env: { ...process.env, ...env },
+    });
+    assert.equal(res.status, 0, `--print-host must answer, even with no story queue: ${res.stderr}`);
+    return Object.fromEntries(
+      res.stdout.trim().split('\n').map((line) => {
+        const at = line.indexOf('=');
+        return [line.slice(0, at), line.slice(at + 1)];
+      }),
+    );
+  };
+
+  const claude = printHost();
+  assert.equal(claude.FORGE_HOST, 'claude', 'the default stays claude: an existing timer unit needs no edit');
+  assert.match(claude.FORGE_HOST_ARGV, /-p\b/);
+  assert.match(claude.FORGE_HOST_ARGV, /--permission-mode dontAsk/, 'unattended flags must come with the host');
+  assert.match(claude.FORGE_HOST_ARGV, /--output-format json/);
+
+  const pi = printHost({ FORGE_HOST: 'pi', FORGE_HOST_MODEL: 'provider/model' });
+  assert.equal(pi.FORGE_HOST, 'pi');
+  assert.match(pi.FORGE_HOST_ARGV, /--no-session/, 'a nightly must not leave a session file per stage');
+  assert.match(pi.FORGE_HOST_ARGV, /--model provider\/model/);
+
+  const wrapped = printHost({ FORGE_HOST: 'pi', FORGE_HOST_CMD: '/tmp/forge-host-wrap' });
+  assert.equal(wrapped.FORGE_HOST_BIN, '/tmp/forge-host-wrap', 'FORGE_HOST_CMD overrides the binary, not the host');
+
+  const bogus = spawnSync('bash', [script, '--print-host'], {
+    cwd: REPO,
+    encoding: 'utf8',
+    env: { ...process.env, FORGE_HOST: 'copilot' },
+  });
+  assert.notEqual(bogus.status, 0, 'a host with no flags written here must stop the run, not be guessed at');
+  assert.match(bogus.stderr, /FORGE_HOST/);
+
+  // The point of the seam: nowhere in the script — not the profile, not the loop — is an
+  // agent CLI spelled out with its flags. The binary comes from HOST_BIN, so a second call
+  // site cannot drift from the first, and no host is reachable except through a profile.
+  const text = fs.readFileSync(script, 'utf8');
+  const callSites = text
+    .split('\n')
+    .filter((line) => !/^\s*#/.test(line))
+    .filter((line) => /(^|\s)(claude|"\$CLAUDE_BIN"|\$\{CLAUDE_BIN[:-])\s+"?-p\b/.test(line));
+  assert.deepEqual(callSites, [], `only the host profile may spell out a CLI invocation:\n${callSites.join('\n')}`);
+  // The summariser in report.py drives the same CLI as the stories. If the nightly never
+  // tells it which host ran, the report writes its own summary with Claude's flags on a night
+  // that ran pi, and the two halves of one night disagree.
+  assert.match(text, /--host "\$FORGE_HOST"/, 'the report is told which host ran');
+
+  // And a branch must be able to test the orchestrator it carries. The story base was
+  // hard-coded to master, so a nightly run on a feature branch checked mainline's pipeline out
+  // while preflight checked the feature branch's files — a mismatch that reads as a broken
+  // driver rather than as the wrong tree.
+  assert.match(text, /"\$NIGHTLY_BASE"/, 'the story base comes from the environment, not a hard-coded branch');
+}
+
 const LANDED = {
   p5_executor_parity: ['AC-P5-1', p5_executor_parity],
   p5_pi_smoke_evidence: ['AC-P5-2', p5_pi_smoke_evidence],
@@ -476,6 +545,7 @@ const LANDED = {
   p5_single_example: ['AC-P5-7', p5_single_example],
   p5_skills_discoverable: ['AC-P5-8', p5_skills_discoverable],
   p5_host_checklist_matches_doctor: ['AC-P5-9', p5_host_checklist_matches_doctor],
+  p5_nightly_host_profile: ['F-6', p5_nightly_host_profile],
 };
 
 for (const [name, [ac, fn]] of Object.entries(LANDED)) {

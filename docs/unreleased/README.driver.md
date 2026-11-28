@@ -285,10 +285,18 @@ pushes, `git reset --hard`, recursive deletes, writes outside the project, and p
 shell, each with a reason the model can read and route around. Install it wherever
 `scripts/nightly/nightly-settings.json` says; without it, an overnight run does whatever it is asked.
 
-**One honest limit:** the driver and both executor templates are host-neutral (Claude Code and pi,
-covered by the `p5_*` checks), but the **nightly harness is Claude-only today** —
-`scripts/nightly/nightly-forge.sh` names `CLAUDE_BIN` and passes Claude's flags. Porting it is the
-`FORGE_HOST_CMD` item in the planning inbox (`docs/todo/forge-driver-v2-fix-options.md`, development record, not versioned)
+The harness is host-neutral too: `FORGE_HOST` picks the agent CLI the stories run on (`claude`
+today, `pi`), `FORGE_HOST_CMD` points it at a wrapper or a pinned binary, and `FORGE_HOST_MODEL`
+sets the model for hosts that take one. Each host brings its own unattended flags — a permission
+mode and an allow-list on Claude, an ephemeral session on pi — so the pair is chosen together and
+an unsupported value stops the run instead of guessing. `nightly-forge.sh --print-host` answers
+what tonight would actually drive. `NIGHTLY_BASE` picks the commit a story branch starts from, so
+a branch can exercise its own orchestrator instead of mainline's.
+
+Two limits worth knowing before you rely on an overnight run: the tool-guard hook is a Claude
+`PreToolUse` hook, so **a pi nightly runs unguarded** (the isolated worktree is what contains it),
+and the shipped systemd unit still points at the project it was written for — edit
+`scripts/nightly/raz-nightly.service` before enabling the timer anywhere else.
 
 ---
 

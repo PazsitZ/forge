@@ -7,7 +7,8 @@
 #
 #   nightly-forge.sh                      every pending story, in priority order
 #   nightly-forge.sh --story <file>       one specific story
-#   nightly-forge.sh --dry-run            everything except the claude call
+#   nightly-forge.sh --dry-run            everything except the host call
+#   nightly-forge.sh --print-host         the agent CLI this run would drive, then stop
 #   MAX_STORIES=1 nightly-forge.sh        stop after the first story
 #
 # The orchestrator is the driver, not a model. Each story runs
@@ -15,8 +16,10 @@
 # asks — run the agent, hand the result back, repeat. Nothing here routes, and nothing
 # here answers a gate.
 #
-# Env: MAX_STORIES, STORY_TIMEOUT, NIGHTLY_BUDGET_SECONDS, WORKTREE_BASE,
-#      CLAUDE_BIN, NODE_BIN, MAX_TURNS, SKIP_REPORT.
+# Env: MAX_STORIES, STORY_TIMEOUT, NIGHTLY_BUDGET_SECONDS, WORKTREE_BASE, NIGHTLY_BASE,
+#      NODE_BIN, MAX_TURNS, SKIP_REPORT.
+#      FORGE_HOST (claude | pi), FORGE_HOST_CMD, FORGE_HOST_MODEL, NIGHTLY_ALLOWED_TOOLS.
+#      CLAUDE_BIN still names the claude binary, so an existing timer unit needs no edit.
 
 set -euo pipefail
 
@@ -26,9 +29,14 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 NIGHTLY_DIR="$REPO_ROOT/docs/nightly"
 WORKFLOW_DIR="$REPO_ROOT/docs/workflow"
 WORKTREE_BASE="${WORKTREE_BASE:-$(dirname "$REPO_ROOT")/.raz-nightly}"
+# Which commit a story branch starts from. `master` used to be hard-coded, so the nightly could
+# only ever run the pipeline that is on mainline — which made it useless for exactly the thing a
+# rewrite needs tested before merge, and the preflight below checked this checkout's tracked
+# files while the worktree checked out another branch's. The default stays master; a branch
+# proving its own orchestrator sets it.
+NIGHTLY_BASE="${NIGHTLY_BASE:-master}"
 LOCK_FILE="${LOCK_FILE:-/tmp/raz-nightly.lock}"
 
-CLAUDE_BIN="${CLAUDE_BIN:-claude}"
 NODE_BIN="${NODE_BIN:-node}"
 MAX_TURNS="${MAX_TURNS:-40}"                       # driver round-trips allowed per story
 MAX_STORIES="${MAX_STORIES:-0}"                       # 0 = unlimited
@@ -37,6 +45,7 @@ NIGHTLY_BUDGET_SECONDS="${NIGHTLY_BUDGET_SECONDS:-21600}"   # 6h
 SKIP_REPORT="${SKIP_REPORT:-0}"
 
 DRY_RUN=0
+PRINT_HOST=0
 SINGLE_STORY=""
 
 # Nothing in this pipeline runs under an activated venv: systemd starts the
@@ -79,9 +88,59 @@ usage() {
     exit 0
 }
 
+# ---------------------------------------------------------------- host profile --
+#
+# Which agent CLI a story runs on. This script used to name `claude` and its flags outright,
+# which made the unattended path untestable anywhere else: the only way to find a bug in the
+# loop below was to wait for a night and read the log in the morning.
+#
+# A host is a binary plus the flags that make it run unattended, and those differ in kind —
+# Claude needs a permission mode and an allow-listed tool set, pi needs an ephemeral session
+# and takes a model. So the two are chosen together, and a half-set assembled by hand is not
+# something this file can be left holding. `FORGE_HOST_CMD` overrides the binary when the host
+# is right and the PATH entry is not (a wrapper, a pinned version).
+FORGE_HOST="${FORGE_HOST:-claude}"
+FORGE_HOST_MODEL="${FORGE_HOST_MODEL:-}"
+
+case "$FORGE_HOST" in
+    claude) HOST_BIN=("${FORGE_HOST_CMD:-${CLAUDE_BIN:-claude}}") ;;
+    pi)     HOST_BIN=("${FORGE_HOST_CMD:-pi}") ;;
+    *)      die "FORGE_HOST=$FORGE_HOST is not a host this nightly knows (claude, pi)" ;;
+esac
+
+# The argv for one stage agent, prompt last. A function, not a call site, so that
+# `--print-host` and the story loop cannot drift apart — one reports what the other runs.
+#   $1 — name of the caller's array to fill
+#   $2 — the prompt
+host_argv() {
+    local -n out_ref="$1"
+    local prompt="$2"
+    case "$FORGE_HOST" in
+        claude)
+            # In dontAsk mode Claude auto-allows read-only Bash; only mutating commands need
+            # listing. An unlisted tool call aborts the session rather than prompting, so the
+            # allow-list below is the difference between a finished story and a wasted one.
+            out_ref=("${HOST_BIN[@]}" -p "$prompt"
+                --permission-mode dontAsk
+                --allowedTools "${ALLOWED_TOOLS[@]}"
+                --settings "$SCRIPT_DIR/nightly-settings.json"
+                --output-format json)
+            ;;
+        pi)
+            # `--no-session`: a nightly that left a session file per stage in the worktree
+            # would dirty a tree the story commits from. `--` before the prompt because pi
+            # reads @file arguments from argv and a task prompt is not one.
+            out_ref=("${HOST_BIN[@]}" -p --no-session
+                ${FORGE_HOST_MODEL:+--model "$FORGE_HOST_MODEL"}
+                -- "$prompt")
+            ;;
+    esac
+}
+
 while (( $# )); do
     case "$1" in
-        --dry-run)  DRY_RUN=1 ;;
+        --dry-run)    DRY_RUN=1 ;;
+        --print-host) PRINT_HOST=1 ;;
         --story)    SINGLE_STORY="${2:-}"; shift ;;
         --max)      MAX_STORIES="${2:-}"; shift ;;
         -h|--help)  usage ;;
@@ -90,14 +149,30 @@ while (( $# )); do
     shift
 done
 
+# Answered before any preflight: "which CLI would tonight's run drive?" must work on a machine
+# with no story queue and no agent logged in, which is exactly when the question gets asked.
+if (( PRINT_HOST )); then
+    pa=()
+    host_argv pa "<task prompt>"
+    printf 'FORGE_HOST=%s\n' "$FORGE_HOST"
+    printf 'FORGE_HOST_BIN=%s\n' "${HOST_BIN[0]}"
+    printf 'FORGE_HOST_MODEL=%s\n' "${FORGE_HOST_MODEL:-<host default>}"
+    printf 'FORGE_HOST_ARGV='
+    printf '%q ' "${pa[@]}"
+    printf '\n'
+    exit 0
+fi
+
 # ---------------------------------------------------------------- preflight --
 
 command -v git >/dev/null   || die "git not found"
 [[ -d "$NIGHTLY_DIR" ]]     || die "$NIGHTLY_DIR does not exist"
+git -C "$REPO_ROOT" rev-parse --verify --quiet "${NIGHTLY_BASE}^{commit}" >/dev/null \
+    || die "NIGHTLY_BASE=$NIGHTLY_BASE is not a commit here — stories would have no base to branch from"
 
 if (( ! DRY_RUN )); then
-    command -v "$CLAUDE_BIN" >/dev/null \
-        || die "claude CLI not found (looked for '$CLAUDE_BIN'; set CLAUDE_BIN)"
+    command -v "${HOST_BIN[0]}" >/dev/null \
+        || die "$FORGE_HOST CLI not found (looked for '${HOST_BIN[0]}'; set FORGE_HOST_CMD, or CLAUDE_BIN for the claude host)"
 fi
 
 # Preflight the install the way the driver preflights a run, because the failure this
@@ -158,16 +233,17 @@ run_story() {
     fi
 
     rm -rf "$worktree"
-    git -C "$REPO_ROOT" worktree add --quiet -b "$branch" "$worktree" master \
+    git -C "$REPO_ROOT" worktree add --quiet -b "$branch" "$worktree" "$NIGHTLY_BASE" \
         || { log "   worktree creation failed"; return 1; }
     CURRENT_WORKTREE="$worktree"
 
-    # .claude (agents, commands, hooks), .venv and .env are all gitignored, so a
-    # fresh worktree has none of them. data/ is deliberately NOT symlinked: it is
+    # .claude / .pi (agents, commands, hooks), .venv and .env are all gitignored, so a
+    # fresh worktree has none of them — and a host with no agent definitions answers
+    # "unknown agent" for every stage. data/ is deliberately NOT symlinked: it is
     # only partly gitignored, so a symlink would end up committed by `git add -A`,
     # and DATA_ROOT points elsewhere anyway.
     local link
-    for link in .claude .venv .env; do
+    for link in .claude .pi .venv .env; do
         if [[ -e "$REPO_ROOT/$link" ]]; then
             ln -sfn "$REPO_ROOT/$link" "$worktree/$link"
         fi
@@ -343,12 +419,10 @@ run_pipeline() {
                 agent=$(printf '%s' "$out" | jfield agent)
                 prompt=$(printf '%s' "$out" | jfield task_prompt)
                 log "   [$turns] $agent"
+                argv=()
+                host_argv argv "$prompt"
                 ( cd "$worktree" && timeout --signal=TERM --kill-after=60s "$STORY_TIMEOUT" \
-                    "$CLAUDE_BIN" -p "$prompt" \
-                        --permission-mode dontAsk \
-                        --allowedTools "${ALLOWED_TOOLS[@]}" \
-                        --settings "$SCRIPT_DIR/nightly-settings.json" \
-                        --output-format json ) >> "$err_log" 2>&1
+                    "${argv[@]}" ) >> "$err_log" 2>&1
                 # An agent that crashed still left something in the run directory, and
                 # the driver is what decides what a missing or broken handoff means.
                 # Pre-empting that judgement here would be pipeline logic.
@@ -409,7 +483,7 @@ fi
 
 TOTAL=$(printf '%s\n' "$STORIES" | grep -c . || true)
 log "nightly forge — $TOTAL pending story/stories, timeout $STORY_TIMEOUT each"
-(( DRY_RUN )) && log "DRY RUN — no claude calls will be made"
+(( DRY_RUN )) && log "DRY RUN — no $FORGE_HOST calls will be made"
 
 COUNT=0 OK=0 BAD=0
 while IFS=$'\t' read -r story_file story_id story_title; do
@@ -434,7 +508,9 @@ log "done — $COUNT run, $OK ok, $BAD not ok"
 
 if (( ! SKIP_REPORT )) && (( COUNT > 0 )); then
     log "writing report"
-    REPORT_ARGS=(--date "$RUN_DATE" --repo "$REPO_ROOT" --claude-bin "$CLAUDE_BIN")
+    REPORT_ARGS=(--date "$RUN_DATE" --repo "$REPO_ROOT"
+                 --host "$FORGE_HOST" --host-bin "${HOST_BIN[0]}")
+    [[ -n "$FORGE_HOST_MODEL" ]] && REPORT_ARGS+=(--host-model "$FORGE_HOST_MODEL")
     # A dry run has no real record to summarise, so don't spend a call on it.
     (( DRY_RUN )) && REPORT_ARGS+=(--no-summary)
     python3 "$SCRIPT_DIR/report.py" "${REPORT_ARGS[@]}" \

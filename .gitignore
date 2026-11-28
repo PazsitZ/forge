@@ -5,6 +5,11 @@
 .pi
 __pycache__/
 
+# Ignored so a metered credential cannot be committed by a story that runs `git add -A`. The key
+# itself lives outside the repo (~/.config/forge/); the nightly symlinks `.env` into every story
+# worktree, so a secret here would sit inside the tree an unattended agent edits and commits from.
+.env
+
 # Developing the forge generates a lot of text that is not documentation a reader follows: run
 # directories, nightly logs, per-change entries and self-improvement notes. They stay on disk and
 # out of git. What *is* versioned is the README-like material — the root README, `docs/` guides,

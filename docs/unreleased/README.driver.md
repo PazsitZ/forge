@@ -285,12 +285,24 @@ pushes, `git reset --hard`, recursive deletes, writes outside the project, and p
 shell, each with a reason the model can read and route around. Install it wherever
 `scripts/nightly/nightly-settings.json` says; without it, an overnight run does whatever it is asked.
 
-The harness is host-neutral too: `FORGE_HOST` picks the agent CLI the stories run on (`claude`
-today, `pi`), `FORGE_HOST_CMD` points it at a wrapper or a pinned binary, and `FORGE_HOST_MODEL`
-sets the model for hosts that take one. Each host brings its own unattended flags — a permission
-mode and an allow-list on Claude, an ephemeral session on pi — so the pair is chosen together and
-an unsupported value stops the run instead of guessing. `nightly-forge.sh --print-host` answers
-what tonight would actually drive. `NIGHTLY_BASE` picks the commit a story branch starts from, so
+The harness is host-neutral too: `FORGE_HOST` picks the agent CLI the stories run on (`claude`,
+`claude-api`, `pi`), `FORGE_HOST_CMD` points it at a wrapper or a pinned binary, and
+`FORGE_HOST_MODEL` sets the model for hosts that take one. Each host brings its own unattended
+flags — a permission mode and an allow-list on Claude, an ephemeral session on pi — so the pair is
+chosen together and an unsupported value stops the run instead of guessing.
+
+`claude-api` is the same CLI authenticated with an API key instead of a subscription login, which
+is what keeps a night alive when an OAuth session expires mid-week. Being metered, it carries a
+price: `--max-budget-usd` on every session (`NIGHTLY_STORY_BUDGET_USD`, default 4) and a nightly
+total summed from the host's own envelopes (`NIGHTLY_BUDGET_USD`, default 10, checked between
+stories so the worst overrun is the one in flight). The key lives in a file outside the repo at
+`~/.config/forge/anthropic-api-key`, mode 600; the nightly exports it into the host's environment
+and never puts it in an argument, so it stays out of pipeline logs and `ps`. pi reports no cost, so
+`cost.py` answers `null` rather than `0` — a total of zero reads as "free".
+
+Two commands answer the host question before you burn a night: `nightly-forge.sh --print-host`
+prints the exact argv it would run (never the key), and `--check-host` verifies the binary, the
+credential file and its permissions, and exits non-zero with the fix to run. `NIGHTLY_BASE` picks the commit a story branch starts from, so
 a branch can exercise its own orchestrator instead of mainline's.
 
 Two limits worth knowing before you rely on an overnight run: the tool-guard hook is a Claude

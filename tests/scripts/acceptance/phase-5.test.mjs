@@ -9,6 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -467,6 +468,43 @@ function p5_host_checklist_matches_doctor() {
 }
 
 /**
+ * [F-15] A metered night adds up. The nightly stops on a dollar total, and the total comes from
+ * the host's own envelopes; a host that reports nothing must stay `null`, because a `0` in the
+ * report reads as "free" to whoever sums a week of them.
+ */
+function p5_metered_cost_summed() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-cost-'));
+  const log = (name, body) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, body);
+    return file;
+  };
+  const run = (file) => {
+    const res = spawnSync('python3', [path.join(REPO, 'scripts', 'nightly', 'cost.py'), file], {
+      cwd: REPO,
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, `cost.py should read the log: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+
+  assert.equal(
+    run(log('mixed.log', [
+      '{"type":"system","subtype":"init"}',
+      '{"result":"ok","total_cost_usd":0.25}',
+      'agent prose, not json',
+      '{"result":"ok","total_cost_usd":1.5}',
+      '{"truncated and unterminated',
+    ].join('\n'))),
+    '1.7500',
+    'each session envelope counts once',
+  );
+  assert.equal(run(log('silent.log', 'no envelopes here at all\n')), 'null', 'pi reports nothing: absence, not 0');
+  assert.equal(run(log('empty.log', '')), 'null');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+/**
  * [F-6] The nightly drives a host, not a hard-coded CLI.
  *
  * `nightly-forge.sh` named `claude` and its flags inside the story loop, so the unattended
@@ -505,6 +543,63 @@ function p5_nightly_host_profile() {
 
   const wrapped = printHost({ FORGE_HOST: 'pi', FORGE_HOST_CMD: '/tmp/forge-host-wrap' });
   assert.equal(wrapped.FORGE_HOST_BIN, '/tmp/forge-host-wrap', 'FORGE_HOST_CMD overrides the binary, not the host');
+
+  // A metered host: same unattended shape as the subscription path, plus a price and a model,
+  // and the guard hook — an API key is a way to authenticate, not a licence to run unguarded.
+  const metered = printHost({ FORGE_HOST: 'claude-api', FORGE_HOST_MODEL: 'claude-sonnet-4-5' });
+  assert.match(metered.FORGE_HOST_ARGV, /--permission-mode dontAsk/, 'the API host runs unattended the same way');
+  assert.match(metered.FORGE_HOST_ARGV, /nightly-settings\.json/, 'the tool-guard hook loads on every claude host');
+  assert.match(metered.FORGE_HOST_ARGV, /--max-budget-usd \S+/, 'a metered session stops itself');
+  assert.match(metered.FORGE_HOST_ARGV, /--model claude-sonnet-4-5/);
+
+  // The credential: status reported, value never. A key printed by a diagnostic is a key that
+  // ends up in a pipeline log, a pasted transcript, and then in a rotation at 03:00.
+  const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-key-'));
+  const keyFile = path.join(keyDir, 'anthropic-api-key');
+  fs.writeFileSync(keyFile, 'sk-SENTINEL-never-echo-this\n', { mode: 0o600 });
+  const withKey = printHost({ FORGE_HOST: 'claude-api', FORGE_API_KEY_FILE: keyFile });
+  assert.match(withKey.FORGE_HOST_KEY, /\(present\)/);
+  assert.ok(!withKey.FORGE_HOST_KEY.includes('SENTINEL') && !withKey.FORGE_HOST_ARGV.includes('SENTINEL'),
+    '--print-host must report the key file, never its contents');
+
+  const checkHost = (env) => spawnSync(
+    'bash', [script, '--check-host'], { cwd: REPO, encoding: 'utf8', env: { ...process.env, ...env } },
+  );
+  // /bin/true stands in for a CLI so the check is testable on a machine with neither installed.
+  const okPi = checkHost({ FORGE_HOST: 'pi', FORGE_HOST_CMD: '/bin/true' });
+  assert.equal(okPi.status, 0, `an unmetered host needs nothing but its binary: ${okPi.stdout}${okPi.stderr}`);
+  const okMetered = checkHost({ FORGE_HOST: 'claude-api', FORGE_HOST_CMD: '/bin/true', FORGE_API_KEY_FILE: keyFile });
+  assert.equal(okMetered.status, 0, `key present and 600 should pass: ${okMetered.stdout}`);
+  const noKey = checkHost({ FORGE_HOST: 'claude-api', FORGE_HOST_CMD: '/bin/true', FORGE_API_KEY_FILE: path.join(keyDir, 'absent') });
+  assert.notEqual(noKey.status, 0, 'a metered host with no credential must fail at start, not per story');
+  assert.match(noKey.stdout + noKey.stderr, /anthropic-api-key|FORGE_API_KEY_FILE/);
+  fs.chmodSync(keyFile, 0o644);
+  const looseKey = checkHost({ FORGE_HOST: 'claude-api', FORGE_HOST_CMD: '/bin/true', FORGE_API_KEY_FILE: keyFile });
+  assert.notEqual(looseKey.status, 0, 'a world-readable key is not a usable key');
+  assert.match(looseKey.stdout + looseKey.stderr, /mode 644/);
+  fs.rmSync(keyDir, { recursive: true, force: true });
+
+  // What the CLI says about its own credential is the only evidence that counts, and a strange
+  // answer must not be read as "logged out" — that would stop a working run on a stub, an older
+  // CLI, or a CLI that prints a banner before the JSON.
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-authstub-'));
+  const stub = (name, body) => {
+    const file = path.join(stubDir, name);
+    fs.writeFileSync(file, `#!/bin/sh
+printf '%s' '${body}'
+`, { mode: 0o755 });
+    return file;
+  };
+  const loggedOut = checkHost({
+    FORGE_HOST: 'claude',
+    FORGE_HOST_CMD: stub('logged-out', '{"loggedIn": false, "authMethod": "none"}'),
+  });
+  assert.notEqual(loggedOut.status, 0, 'an expired login must stop the night at the start, not per story');
+  assert.match(loggedOut.stdout + loggedOut.stderr, /not authenticated/);
+  const oddAnswer = checkHost({ FORGE_HOST: 'claude', FORGE_HOST_CMD: stub('odd', 'not json at all') });
+  assert.equal(oddAnswer.status, 0, `an unparsable answer is unknown, not logged out: ${oddAnswer.stdout}`);
+  assert.match(oddAnswer.stdout + oddAnswer.stderr, /unknown/);
+  fs.rmSync(stubDir, { recursive: true, force: true });
 
   const bogus = spawnSync('bash', [script, '--print-host'], {
     cwd: REPO,
@@ -546,6 +641,7 @@ const LANDED = {
   p5_skills_discoverable: ['AC-P5-8', p5_skills_discoverable],
   p5_host_checklist_matches_doctor: ['AC-P5-9', p5_host_checklist_matches_doctor],
   p5_nightly_host_profile: ['F-6', p5_nightly_host_profile],
+  p5_metered_cost_summed: ['F-15', p5_metered_cost_summed],
 };
 
 for (const [name, [ac, fn]] of Object.entries(LANDED)) {

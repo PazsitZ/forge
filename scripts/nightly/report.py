@@ -349,15 +349,23 @@ def story_section(s: dict, diff_link: str | None, date: str) -> list[str]:
 
 # ------------------------------------------------------------ exec summary --
 
-def host_summary_argv(host: str, host_bin: str, host_model: str, prompt: str) -> list[str]:
+def host_summary_argv(host: str, host_bin: str, host_model: str, prompt: str,
+                     budget_usd: str = "") -> list[str]:
     """The unattended argv for one headless summariser call, per host.
 
     Mirrors `host_argv()` in nightly-forge.sh: same binaries, same unattended flags. Kept
     here rather than passed in as one string because a list cannot silently split wrong.
     """
-    if host == "claude":
-        return [host_bin, "-p", prompt, "--permission-mode", "dontAsk",
-                "--allowedTools", "", "--output-format", "json"]
+    if host in ("claude", "claude-api"):
+        argv = [host_bin, "-p", prompt, "--permission-mode", "dontAsk",
+                "--allowedTools", ""]
+        if host == "claude-api":
+            # The subscription path has no per-call dollar figure to exceed; a metered one does,
+            # and a report is not worth an unbounded call at 07:00.
+            if host_model:
+                argv += ["--model", host_model]
+            argv += ["--max-budget-usd", budget_usd or "1"]
+        return argv + ["--output-format", "json"]
     if host == "pi":
         argv = [host_bin, "-p", "--no-session"]
         if host_model:
@@ -368,13 +376,13 @@ def host_summary_argv(host: str, host_bin: str, host_model: str, prompt: str) ->
 
 def host_summary_text(host: str, done) -> str:
     """Pull the prose out of a host response. Claude wraps it in a JSON envelope; pi prints it."""
-    if host == "claude":
+    if host in ("claude", "claude-api"):
         return json.loads(done.stdout).get("result", "").strip()
     return done.stdout.strip()
 
 
 def executive_summary(stories: list[dict], repo: Path, host: str, host_bin: str,
-                     host_model: str = "") -> str:
+                     host_model: str = "", budget_usd: str = "") -> str:
     """One extra headless call for triage prose. Never blocks the report."""
     digest = json.dumps([
         {
@@ -404,7 +412,7 @@ def executive_summary(stories: list[dict], repo: Path, host: str, host_bin: str,
 
     try:
         done = subprocess.run(
-            host_summary_argv(host, host_bin, host_model, prompt),
+            host_summary_argv(host, host_bin, host_model, prompt, budget_usd),
             cwd=repo, capture_output=True, text=True, timeout=300, check=False,
         )
         if done.returncode != 0:
@@ -421,11 +429,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--date", required=True)
     ap.add_argument("--repo", required=True, type=Path)
-    ap.add_argument("--host", default="claude", choices=["claude", "pi"],
+    ap.add_argument("--host", default="claude", choices=["claude", "claude-api", "pi"],
                     help="agent CLI the run drove; decides the summariser's flags")
     ap.add_argument("--host-bin", default=None,
                     help="path to the host CLI (default: the host's own name)")
     ap.add_argument("--host-model", default="", help="model pattern, for hosts that take one")
+    ap.add_argument("--host-budget", default="", help="dollar cap for the summary call, metered hosts")
     # Superseded by --host-bin, kept so an older wrapper or timer unit still resolves.
     ap.add_argument("--claude-bin", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--no-summary", action="store_true",
@@ -477,8 +486,9 @@ def main() -> int:
     if args.no_summary:
         doc.append("_Executive summary skipped._")
     else:
-        host_bin = args.host_bin or args.claude_bin or {"claude": "claude", "pi": "pi"}[args.host]
-        doc.append(executive_summary(stories, repo, args.host, host_bin, args.host_model))
+        host_bin = args.host_bin or args.claude_bin or args.host
+        doc.append(executive_summary(stories, repo, args.host, host_bin, args.host_model,
+                                     args.host_budget))
     doc += ["", "_Written by an LLM from the record below; the tables are "
             "generated mechanically._", "", "## At a glance", ""]
 

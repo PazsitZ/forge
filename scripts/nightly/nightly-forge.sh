@@ -9,6 +9,7 @@
 #   nightly-forge.sh --story <file>       one specific story
 #   nightly-forge.sh --dry-run            everything except the host call
 #   nightly-forge.sh --print-host         the agent CLI this run would drive, then stop
+#   nightly-forge.sh --check-host         is that CLI usable (binary, credential, cap)?
 #   MAX_STORIES=1 nightly-forge.sh        stop after the first story
 #
 # The orchestrator is the driver, not a model. Each story runs
@@ -18,7 +19,8 @@
 #
 # Env: MAX_STORIES, STORY_TIMEOUT, NIGHTLY_BUDGET_SECONDS, WORKTREE_BASE, NIGHTLY_BASE,
 #      NODE_BIN, MAX_TURNS, SKIP_REPORT.
-#      FORGE_HOST (claude | pi), FORGE_HOST_CMD, FORGE_HOST_MODEL, NIGHTLY_ALLOWED_TOOLS.
+#      FORGE_HOST (claude | claude-api | pi), FORGE_HOST_CMD, FORGE_HOST_MODEL,
+#      FORGE_API_KEY_FILE, NIGHTLY_ALLOWED_TOOLS, NIGHTLY_STORY_BUDGET_USD, NIGHTLY_BUDGET_USD.
 #      CLAUDE_BIN still names the claude binary, so an existing timer unit needs no edit.
 
 set -euo pipefail
@@ -42,10 +44,16 @@ MAX_TURNS="${MAX_TURNS:-40}"                       # driver round-trips allowed 
 MAX_STORIES="${MAX_STORIES:-0}"                       # 0 = unlimited
 STORY_TIMEOUT="${STORY_TIMEOUT:-25m}"
 NIGHTLY_BUDGET_SECONDS="${NIGHTLY_BUDGET_SECONDS:-21600}"   # 6h
+# Money, for a metered host. `--max-budget-usd` is handed to each agent session so a stuck
+# story stops spending inside the call; NIGHTLY_BUDGET_USD is summed from the envelopes between
+# stories, so the worst-case overrun is the story already in flight, not the rest of the night.
+NIGHTLY_STORY_BUDGET_USD="${NIGHTLY_STORY_BUDGET_USD:-4}"
+NIGHTLY_BUDGET_USD="${NIGHTLY_BUDGET_USD:-10}"
 SKIP_REPORT="${SKIP_REPORT:-0}"
 
 DRY_RUN=0
 PRINT_HOST=0
+CHECK_HOST=0
 SINGLE_STORY=""
 
 # Nothing in this pipeline runs under an activated venv: systemd starts the
@@ -101,12 +109,91 @@ usage() {
 # is right and the PATH entry is not (a wrapper, a pinned version).
 FORGE_HOST="${FORGE_HOST:-claude}"
 FORGE_HOST_MODEL="${FORGE_HOST_MODEL:-}"
+# `claude-api` is the same CLI driven by an API key instead of a subscription login: an expired
+# OAuth session used to stop every unattended run with nothing on disk to show for the night.
+# It is a separate host, not a flag, because the difference is not cosmetic — it bills per token,
+# so it carries a spend cap and names its model, and it needs a credential file that the
+# subscription path has no reason to have.
+FORGE_API_KEY_FILE="${FORGE_API_KEY_FILE:-$HOME/.config/forge/anthropic-api-key}"
 
+# HOST_NEEDS_KEY — a metered credential file must exist. HOST_AUTH_CHECK — the CLI can be asked
+# whether it holds a usable credential at all (`auth status`), which is the difference between
+# "the key file exists" and "tonight will authenticate".
 case "$FORGE_HOST" in
-    claude) HOST_BIN=("${FORGE_HOST_CMD:-${CLAUDE_BIN:-claude}}") ;;
-    pi)     HOST_BIN=("${FORGE_HOST_CMD:-pi}") ;;
-    *)      die "FORGE_HOST=$FORGE_HOST is not a host this nightly knows (claude, pi)" ;;
+    claude)     HOST_BIN=("${FORGE_HOST_CMD:-${CLAUDE_BIN:-claude}}"); HOST_NEEDS_KEY=0; HOST_AUTH_CHECK=1 ;;
+    claude-api) HOST_BIN=("${FORGE_HOST_CMD:-${CLAUDE_BIN:-claude}}"); HOST_NEEDS_KEY=1; HOST_AUTH_CHECK=1 ;;
+    pi)         HOST_BIN=("${FORGE_HOST_CMD:-pi}");                    HOST_NEEDS_KEY=0; HOST_AUTH_CHECK=0 ;;
+    *)          die "FORGE_HOST=$FORGE_HOST is not a host this nightly knows (claude, claude-api, pi)" ;;
 esac
+
+# Read the metered credential and put it where the CLI looks for it. Exported, never passed as
+# an argument: argv lands in the pipeline log and in `ps`, and a key in either place is a key
+# that has to be rotated. The file lives outside the repo for the same reason — a worktree only
+# copies committed files, and a secret committed by a story's `git add -A` is not theory.
+load_api_key() {
+    [[ -r "$FORGE_API_KEY_FILE" ]] || return 1
+    local key
+    key="$(head -n1 "$FORGE_API_KEY_FILE" | tr -d '[:space:]')"
+    [[ -n "$key" ]] || return 1
+    export ANTHROPIC_API_KEY="$key"
+}
+
+# Is this host able to run a story right now? Answers before any story is queued, because what
+# it prevents is a night of per-story failures in a log somebody reads at 07:00. Loads the
+# metered credential as a side effect, so the preflight calls it and the export it performs is
+# what the story loop and the report then inherit.
+check_host() {
+    local ok=0 mode
+    if command -v "${HOST_BIN[0]}" >/dev/null; then
+        log "ok    host=$FORGE_HOST bin=$(command -v "${HOST_BIN[0]}")"
+    else
+        log "FAIL  ${HOST_BIN[0]} not found — set FORGE_HOST_CMD (or CLAUDE_BIN for a claude host)"
+        return 1
+    fi
+    if (( HOST_NEEDS_KEY )); then
+        if [[ ! -r "$FORGE_API_KEY_FILE" ]]; then
+            log "FAIL  no key: FORGE_API_KEY_FILE=$FORGE_API_KEY_FILE is missing or unreadable"
+            log "      create it: install -m 600 /dev/null '$FORGE_API_KEY_FILE' && \$EDITOR '$FORGE_API_KEY_FILE'"
+            ok=1
+        else
+            mode="$(stat -c '%a' "$FORGE_API_KEY_FILE" 2>/dev/null || echo unknown)"
+            [[ "$mode" == 600 || "$mode" == 400 ]] \
+                || { log "FAIL  $FORGE_API_KEY_FILE is mode $mode — a metered credential should be 600"; ok=1; }
+            load_api_key || { log "FAIL  $FORGE_API_KEY_FILE is empty"; ok=1; }
+            log "ok    key=$FORGE_API_KEY_FILE (value not printed)"
+        fi
+        log "info  cap=\$${NIGHTLY_STORY_BUDGET_USD}/story, \$${NIGHTLY_BUDGET_USD}/night"
+    fi
+    if (( HOST_AUTH_CHECK )); then
+        # A file on disk is not a credential; the CLI is what decides. Asked last, because the
+        # metered path only reports `api_key` once the key above is in the environment.
+        # Captured before parsing, not piped: under `pipefail` a CLI that answers and then exits
+        # non-zero would make the parser look like it failed, and the fallback would print a
+        # second, contradicting state on the next line.
+        local raw state
+        raw="$("${HOST_BIN[0]}" auth status 2>/dev/null || true)"
+        state="$(printf '%s' "$raw" | python3 -c '
+import json, sys
+try:
+    status = json.load(sys.stdin)
+except Exception:
+    status = None
+if not isinstance(status, dict) or "loggedIn" not in status:
+    # An answer that is not this shape is not evidence of anything: neither a stub host in a
+    # test nor an older CLI should be read as "logged out".
+    print("unknown none"); raise SystemExit
+print(("ok" if status.get("loggedIn") else "no") + " " + str(status.get("authMethod") or "none"))' 2>/dev/null || echo "unknown none")"
+        case "$state" in
+            ok\ *)   log "ok    authenticated as ${state#ok }" ;;
+            no\ *)   log "FAIL  not authenticated (authMethod=${state#no })"
+                     log "      a claude host: run 'claude /login', or switch to FORGE_HOST=claude-api"
+                     ok=1 ;;
+            *)       log "info  this CLI did not answer 'auth status' — credential state unknown"
+                     ;;
+        esac
+    fi
+    return "$ok"
+}
 
 # The argv for one stage agent, prompt last. A function, not a call site, so that
 # `--print-host` and the story loop cannot drift apart — one reports what the other runs.
@@ -116,15 +203,23 @@ host_argv() {
     local -n out_ref="$1"
     local prompt="$2"
     case "$FORGE_HOST" in
-        claude)
+        claude|claude-api)
             # In dontAsk mode Claude auto-allows read-only Bash; only mutating commands need
             # listing. An unlisted tool call aborts the session rather than prompting, so the
             # allow-list below is the difference between a finished story and a wasted one.
+            # The settings file is the tool-guard hook, and both claude hosts load it: an API
+            # key is a way to authenticate, not a reason to run unattended and unguarded.
             out_ref=("${HOST_BIN[@]}" -p "$prompt"
                 --permission-mode dontAsk
                 --allowedTools "${ALLOWED_TOOLS[@]}"
-                --settings "$SCRIPT_DIR/nightly-settings.json"
-                --output-format json)
+                --settings "$SCRIPT_DIR/nightly-settings.json")
+            if [[ "$FORGE_HOST" == claude-api ]]; then
+                # An API account has no subscription behind it to inherit a default from, and a
+                # metered loop needs to stop on its own rather than on STORY_TIMEOUT alone.
+                [[ -n "$FORGE_HOST_MODEL" ]] && out_ref+=(--model "$FORGE_HOST_MODEL")
+                out_ref+=(--max-budget-usd "$NIGHTLY_STORY_BUDGET_USD")
+            fi
+            out_ref+=(--output-format json)
             ;;
         pi)
             # `--no-session`: a nightly that left a session file per stage in the worktree
@@ -140,7 +235,8 @@ host_argv() {
 while (( $# )); do
     case "$1" in
         --dry-run)    DRY_RUN=1 ;;
-        --print-host) PRINT_HOST=1 ;;
+        --print-host)  PRINT_HOST=1 ;;
+        --check-host)  CHECK_HOST=1 ;;
         --story)    SINGLE_STORY="${2:-}"; shift ;;
         --max)      MAX_STORIES="${2:-}"; shift ;;
         -h|--help)  usage ;;
@@ -160,7 +256,19 @@ if (( PRINT_HOST )); then
     printf 'FORGE_HOST_ARGV='
     printf '%q ' "${pa[@]}"
     printf '\n'
+    if (( HOST_NEEDS_KEY )); then
+        # Status, never the value: this output goes into logs and, during an incident, into
+        # somebody's pasted transcript.
+        printf 'FORGE_HOST_KEY=%s (%s)\n' "$FORGE_API_KEY_FILE" \
+            "$([[ -r "$FORGE_API_KEY_FILE" ]] && echo present || echo missing)"
+    fi
     exit 0
+fi
+
+# Also answered before preflight: `--check-host` on a machine with no story queue is the normal
+# way to find out that tonight would not have run.
+if (( CHECK_HOST )); then
+    check_host && exit 0 || exit 1
 fi
 
 # ---------------------------------------------------------------- preflight --
@@ -171,8 +279,8 @@ git -C "$REPO_ROOT" rev-parse --verify --quiet "${NIGHTLY_BASE}^{commit}" >/dev/
     || die "NIGHTLY_BASE=$NIGHTLY_BASE is not a commit here — stories would have no base to branch from"
 
 if (( ! DRY_RUN )); then
-    command -v "${HOST_BIN[0]}" >/dev/null \
-        || die "$FORGE_HOST CLI not found (looked for '${HOST_BIN[0]}'; set FORGE_HOST_CMD, or CLAUDE_BIN for the claude host)"
+    check_host >/dev/null \
+        || die "host '$FORGE_HOST' is not usable — run 'nightly-forge.sh --check-host' to see which part"
 fi
 
 # Preflight the install the way the driver preflights a run, because the failure this
@@ -205,6 +313,9 @@ RUN_START=$(date +%s)
 # ------------------------------------------------------------- story runner --
 
 CURRENT_WORKTREE=""
+# What the last story cost, in dollars, or `null` when the host reports nothing (pi). Set by
+# run_story, read by the nightly spend cap below.
+LAST_COST="null"
 cleanup() {
     if [[ -n "$CURRENT_WORKTREE" && -d "$CURRENT_WORKTREE" ]]; then
         log "cleaning up worktree $CURRENT_WORKTREE"
@@ -219,7 +330,7 @@ run_story() {
     local worktree="$WORKTREE_BASE/wt-$story_id"
     local started finished start_epoch end_epoch
     local verdict="failed" reason="" exit_code=0
-    local cost="null" session="" run_dir_rel="" run_dir_name=""
+    local session="" run_dir_rel="" run_dir_name=""
 
     started="$(date -Is)"; start_epoch=$(date +%s)
     log "── $story_id — $story_title"
@@ -266,6 +377,7 @@ run_story() {
         run_pipeline "$worktree" "$story_rel" "$err_log"
         exit_code=$?
         set -e
+        LAST_COST="$(sum_cost "$err_log")"
 
         # The driver's exit status is the verdict: 0 reached `done`, 1 aborted or
         # errored, 2 met a gate the policy would not answer. The last one is a gap in
@@ -315,7 +427,7 @@ run_story() {
 
     write_result "$story_id" "$story_title" "$branch" "$verdict" "$reason" \
         "$started" "$finished" "$(( end_epoch - start_epoch ))" "$exit_code" \
-        "$cost" "$session" "$run_dir_rel" "$diffstat" "$commits"
+        "$LAST_COST" "$session" "$run_dir_rel" "$diffstat" "$commits"
 
     # The story file is the queue: move it out so the next run does not retry it.
     local dest_dir="$NIGHTLY_DIR/done"
@@ -385,6 +497,12 @@ elif value is None:
     print("")
 else:
     print(value)' "$1"
+}
+
+# What the host charged for one story, or `null` when it reports nothing. See cost.py for why
+# absence is kept instead of being reported as 0.
+sum_cost() {
+    python3 "$SCRIPT_DIR/cost.py" "$1"
 }
 
 run_pipeline() {
@@ -485,7 +603,7 @@ TOTAL=$(printf '%s\n' "$STORIES" | grep -c . || true)
 log "nightly forge — $TOTAL pending story/stories, timeout $STORY_TIMEOUT each"
 (( DRY_RUN )) && log "DRY RUN — no $FORGE_HOST calls will be made"
 
-COUNT=0 OK=0 BAD=0
+COUNT=0 OK=0 BAD=0 SPENT=0 MEASURED=0
 while IFS=$'\t' read -r story_file story_id story_title; do
     [[ -z "$story_file" ]] && continue
 
@@ -497,20 +615,40 @@ while IFS=$'\t' read -r story_file story_id story_title; do
     fi
 
     COUNT=$(( COUNT + 1 ))
+    LAST_COST="null"
     if run_story "$story_file" "$story_id" "$story_title"; then
         OK=$(( OK + 1 ))
     else
         BAD=$(( BAD + 1 ))
     fi
+
+    # Checked between stories, so the most a night can overrun is the story already running.
+    # A host that reports no cost (pi) leaves SPENT at zero and the cap inert — silence here
+    # would read as "free", so the summary line says which of the two it was.
+    if [[ "$LAST_COST" != "null" ]]; then
+        MEASURED=1
+        SPENT="$(awk -v s="$SPENT" -v c="$LAST_COST" 'BEGIN { printf "%.4f", s + c }')"
+        log "   metered \$$LAST_COST this story, \$$SPENT so far"
+        if [[ -n "$NIGHTLY_BUDGET_USD" ]] &&
+           (( $(awk -v s="$SPENT" -v m="$NIGHTLY_BUDGET_USD" 'BEGIN { print (s >= m + 0) ? 1 : 0 }') )); then
+            log "metered spend \$$SPENT reached NIGHTLY_BUDGET_USD=\$$NIGHTLY_BUDGET_USD — stopping"
+            break
+        fi
+    fi
 done <<< "$STORIES"
 
-log "done — $COUNT run, $OK ok, $BAD not ok"
+if (( MEASURED )); then
+    log "done — $COUNT run, $OK ok, $BAD not ok, \$$SPENT metered"
+else
+    log "done — $COUNT run, $OK ok, $BAD not ok ($FORGE_HOST reports no cost)"
+fi
 
 if (( ! SKIP_REPORT )) && (( COUNT > 0 )); then
     log "writing report"
     REPORT_ARGS=(--date "$RUN_DATE" --repo "$REPO_ROOT"
                  --host "$FORGE_HOST" --host-bin "${HOST_BIN[0]}")
     [[ -n "$FORGE_HOST_MODEL" ]] && REPORT_ARGS+=(--host-model "$FORGE_HOST_MODEL")
+    REPORT_ARGS+=(--host-budget "$NIGHTLY_STORY_BUDGET_USD")
     # A dry run has no real record to summarise, so don't spend a call on it.
     (( DRY_RUN )) && REPORT_ARGS+=(--no-summary)
     python3 "$SCRIPT_DIR/report.py" "${REPORT_ARGS[@]}" \

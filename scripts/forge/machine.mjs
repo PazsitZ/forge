@@ -35,6 +35,7 @@ import {
   REVIEW,
   TEST_RESULT,
   VALIDATOR_STRIKES,
+  optionsHelp,
 } from './contract.mjs';
 import { deriveConcernFromHandoff, fingerprint, hasDetail, parseHandoff, readHandoffJson } from './handoff.mjs';
 import { artifactFingerprint, gateView, pendingDocs, resumeGateView } from './gates.mjs';
@@ -299,6 +300,10 @@ function gateAction(state, gateName, view) {
     // A gate belongs to a run, and says so: a host that keeps several runs going, or
     // quotes the question back later, cannot recover that otherwise.
     run_dir: state.run_dir,
+    // F-11: what each choice does, so a host with a picker tool can offer the options
+    // without inventing the descriptions and a host without one can print the same lines
+    // as text. Same words either way, because the human is answering one question.
+    option_help: optionsHelp(gate.options, gate.help),
   };
   if (gate.followUp) action.follow_up = gate.followUp;
   // R-P2-1: `digest` carries the validator findings and one-line lists; never

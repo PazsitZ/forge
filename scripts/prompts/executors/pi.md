@@ -55,7 +55,7 @@ Branch on `action`. The rest of the payload is what you print or hand to a tool.
 |---|---|---|
 | `invoke_agent` | `agent`, `task_prompt` | invoke that one subagent, prompt verbatim |
 | `ask_user` | `question`, `options`, `header`, `present_first`, `digest`, `follow_up`, `certainty_override`, `cause`/`count`/`cap`, `policy`, `auto` | print the artifact, then ask, then send the answer back |
-| `wait` | `waiting_for` | say who is being waited for, then stop calling `next` |
+| `wait` | `waiting_for` | say who is being waited for and keep going — stopping here kills a healthy run |
 | `done` | `summary`, `details` | print `summary`, stop |
 | `abort` | `reason` | print `reason`, stop |
 | `error` | `error`, `escape`, `run_dir` | print both verbatim, stop, do not retry |
@@ -108,10 +108,20 @@ decision is about:
    `{present_first.heading}`. That file is the thing being approved. Read no other file to
    prepare the question, and do not summarise the one you did read.
 2. Print the `digest` lines — one line per finding, never file contents.
-3. Then ask `{header}` / `{question}` with `{options}`. pi ships no built-in ask tool: use
-   `ask_user_question` if the session registers one, otherwise print the question and the
-   numbered options as plain text and read the reply the user types. Both are the same gate —
-   the driver cannot tell, and must not care.
+3. Then ask `{header}` / `{question}` with `{options}`.
+
+   **Picker first.** If the session registers a question tool (`ask_user_question`), use it:
+   one choice per `options` entry, in that order, with `label` verbatim and
+   `option_help[].help` as its description. Do not add a choice, drop one, reorder them, or
+   write a description of your own — the driver sends both halves so that what a person picks
+   is what the machine reads back, and a description you invent is a decision you made.
+
+   **Prose is the fallback, not a second protocol.** pi ships no built-in ask tool, so on a
+   bare session print one line per option, `1. <label> — <help>`, and read the typed reply. A
+   label, its number and plain words all return through the same `next`; which one the person
+   used is not your business.
+
+   Either way the answer goes back verbatim, and never answer a gate on the user's behalf.
 4. If `certainty_override` is present, say so in one line: the artifact contradicted its own
    confidence, and `digest` lists what.
 5. If `policy` and `auto` are present, print them after the question as one line — "unattended,
@@ -175,9 +185,10 @@ tap, so free text is the normal answer, not an edge case.
 node {driver-script} status --run {run_dir}
 ```
 
-Answers `status` (`running` / `done` / `no_state`), `stage`, `awaiting` (`user` / `agent` /
-`none`), the open `gate` with the `artifact` to read, the `ledger` of rework budget spent per
-cause, `last_action`, `last_defect`, the `artifacts` present, `policy`, and `next_command`.
+Answers `status` (`running` / `done` / `aborted` / `no_state`), `stage`, `awaiting` (`user` /
+`agent` / `none`), the open `gate` with the `artifact` to read, the `ledger` of rework budget
+spent per cause, `last_action`, `last_defect`, the `artifacts` present, `policy`, and
+`next_command`. An `aborted` run also answers `abort_reason` and offers no `next_command`.
 
 It is a read: it writes no state, appends no event, and never advances a run. Call it as often
 as you like, and use it instead of reading the state file or the handoffs yourself.
@@ -188,8 +199,10 @@ as you like, and use it instead of reading the state file or the handoffs yourse
 
 `error` is the only action that exits non-zero — except `doctor`, which exits 1 when the install
 fails its checks so a nightly preflight can stop a build. A gate, a `wait`, a rejected handoff
-and a refusal all exit 0, because they are the pipeline working. Branch on `action`, never on
-exit status, and never retry an `error`: read it, and print `escape` when the action carries one.
+and an ended run all exit 0, because they are the pipeline working. Every `error` action exits
+1, a refusal to read an old state file included — a host must have something to branch on
+beyond `action`. Branch on `action`, never retry an `error`, and print `escape` when the action
+carries one.
 
 ---
 
@@ -220,7 +233,7 @@ coder, qa-reviewer, test-writer, docs-writer, plus the researcher those agents c
 |---|---|
 | run the driver | `bash` |
 | invoke one named agent | `subagent` with `{ agent, task, agentScope: "both", cwd }` |
-| ask the user | `ask_user_question` if registered, else plain text in the editor |
+| ask the user | `ask_user_question` if the session registers one, with `options` and `option_help`; numbered plain text otherwise |
 | use a skill | no skill tool — `read` `skills/<name>/SKILL.md` and follow it |
 | agent definitions | `.pi/agents/*.md` (project), `~/.pi/agent/agents/*.md` (user) |
 | stage models | `model:` in each `.pi/agents/*.md` as `provider/model`; omit to inherit the session |

@@ -42,6 +42,7 @@ import {
   STATUS,
   TRAIL_EVENT,
   TEMPLATES,
+  optionsHelp,
 } from './contract.mjs';
 import { ConfigError, resolveConfig } from './config.mjs';
 import { installProblems, runChecks } from './doctor.mjs';
@@ -201,6 +202,9 @@ function startImpl(argsRaw, answerText, options = {}) {
           `"${argsRaw}" is not an existing directory and not an existing .md file, so it is neither a run to resume nor a document to plan from. Treat it as an idea, or abort?` +
           (picked.interpretation ? ` (${picked.interpretation})` : ''),
         options: AMBIGUITY_GATE.options,
+        // F-11: same shape as every other gate, so a host with a picker tool does not have
+        // to describe these two choices any differently from a plan approval.
+        option_help: optionsHelp(AMBIGUITY_GATE.options, AMBIGUITY_GATE.help),
         note: 'No run directory was created. To answer, run the same start command again with the choice on stdin.',
       };
     }

@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   ACTIONS,
+  AMBIGUITY_GATE,
   FINDINGS_HEADING,
   GATES,
   GATE_ID,
@@ -734,6 +735,38 @@ function p3_abort_is_terminal() {
   assert.equal(readState(host.runDir).aborted, true, 'the marker survives being read');
 }
 
+/**
+ * [F-11] Every option arrives with the driver's own line about what it does.
+ *
+ * A host with a picker tool needs a description beside each choice; a host without one prints
+ * the same line after the label. If the driver does not supply it, the host writes one — and
+ * then the two presentation paths show the human different questions, and the host has
+ * authored half of a decision it is only meant to relay.
+ */
+function p3_gate_options_explained() {
+  const undescribed = [];
+  for (const [name, gate] of Object.entries(GATES)) {
+    for (const option of gate.options) if (!gate.help?.[option]) undescribed.push(`${name}/${option}`);
+  }
+  for (const option of AMBIGUITY_GATE.options) {
+    if (!AMBIGUITY_GATE.help?.[option]) undescribed.push(`${AMBIGUITY_GATE.id}/${option}`);
+  }
+  assert.deepEqual(undescribed, [], `options with no description: ${undescribed.join(', ')}`);
+
+  // A gate the host actually meets carries them, in the order the options are offered.
+  const host = new Host();
+  const gate = host.handoff('planner', { status: 'done', certainty: 'sure' });
+  assert.equal(gate.action, ACTIONS.ASK_USER);
+  assert.deepEqual(gate.option_help.map((h) => h.label), gate.options, 'one line per option, same order');
+  for (const line of gate.option_help) {
+    assert.equal(
+      line.help,
+      GATES[gate.gate].help[line.label],
+      `${line.label}: the action must carry the contract's own line, not a paraphrase`,
+    );
+  }
+}
+
 // ---- registration ----------------------------------------------------------
 
 const LANDED = {
@@ -749,6 +782,7 @@ const LANDED = {
   p3_resume_cap_gate_parity: ['AC-P3-10', p3_resume_cap_gate_parity],
   p3_events_append_only: ['AC-P3-11', p3_events_append_only],
   p3_abort_is_terminal: ['F-8', p3_abort_is_terminal],
+  p3_gate_options_explained: ['F-11', p3_gate_options_explained],
 };
 
 for (const [name, [ac, fn]] of Object.entries(LANDED)) {

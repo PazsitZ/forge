@@ -53,7 +53,7 @@ Branch on `action`. The rest of the payload is what you print or hand to a tool.
 |---|---|---|
 | `invoke_agent` | `agent`, `task_prompt` | invoke that one subagent, prompt verbatim |
 | `ask_user` | `question`, `options`, `header`, `present_first`, `digest`, `follow_up`, `certainty_override`, `cause`/`count`/`cap`, `policy`, `auto` | print the artifact, then ask, then send the answer back |
-| `wait` | `waiting_for` | say who is being waited for, then stop calling `next` |
+| `wait` | `waiting_for` | say who is being waited for and keep going — stopping here kills a healthy run |
 | `done` | `summary`, `details` | print `summary`, stop |
 | `abort` | `reason` | print `reason`, stop |
 | `error` | `error`, `escape`, `run_dir` | print both verbatim, stop, do not retry |
@@ -100,7 +100,20 @@ decision is about:
    `{present_first.heading}`. That file is the thing being approved. Read no other file to
    prepare the question, and do not summarise the one you did read.
 2. Print the `digest` lines — one line per finding, never file contents.
-3. Then ask `{header}` / `{question}` with `{options}`, using `AskUserQuestion`.
+3. Then ask `{header}` / `{question}` with `{options}`.
+
+   **Picker first.** If the session has a question tool (`AskUserQuestion`), use it: one choice
+   per `options` entry, in that order, with `label` verbatim and `option_help[].help` as its
+   description. Do not add a choice, drop one, reorder them, or write a description of your
+   own — the driver sends both halves so that what a person picks is what the machine reads
+   back, and a description you invent is a decision you made.
+
+   **Prose is the fallback, not a second protocol.** Without the tool — headless `-p`, or a
+   session that does not register it — print one line per option, `1. <label> — <help>`, and
+   read the typed reply. A label, its number and plain words all return through the same
+   `next`; which one the person used is not your business.
+
+   Either way the answer goes back verbatim, and never answer a gate on the user's behalf.
 4. If `certainty_override` is present, say so in one line: the artifact contradicted its own
    confidence, and `digest` lists what.
 5. If `policy` and `auto` are present, print them after the question as one line — "unattended,
@@ -161,9 +174,10 @@ corrected.
 node {driver-script} status --run {run_dir}
 ```
 
-Answers `status` (`running` / `done` / `no_state`), `stage`, `awaiting` (`user` / `agent` /
-`none`), the open `gate` with the `artifact` to read, the `ledger` of rework budget spent per
-cause, `last_action`, `last_defect`, the `artifacts` present, `policy`, and `next_command`.
+Answers `status` (`running` / `done` / `aborted` / `no_state`), `stage`, `awaiting` (`user` /
+`agent` / `none`), the open `gate` with the `artifact` to read, the `ledger` of rework budget
+spent per cause, `last_action`, `last_defect`, the `artifacts` present, `policy`, and
+`next_command`. An `aborted` run also answers `abort_reason` and offers no `next_command`.
 
 It is a read: it writes no state, appends no event, and never advances a run. Call it as often
 as you like, and use it instead of reading the state file or the handoffs yourself.
@@ -174,8 +188,10 @@ as you like, and use it instead of reading the state file or the handoffs yourse
 
 `error` is the only action that exits non-zero — except `doctor`, which exits 1 when the install
 fails its checks so a nightly preflight can stop a build. A gate, a `wait`, a rejected handoff
-and a refusal all exit 0, because they are the pipeline working. Branch on `action`, never on
-exit status, and never retry an `error`: read it, and print `escape` when the action carries one.
+and an ended run all exit 0, because they are the pipeline working. Every `error` action exits
+1, a refusal to read an old state file included — a host must have something to branch on
+beyond `action`. Branch on `action`, never retry an `error`, and print `escape` when the action
+carries one.
 
 ---
 
@@ -199,7 +215,7 @@ again will not fix a missing file.
 |---|---|
 | run the driver | `Bash` |
 | invoke one named agent | `Task` with `subagent_type=<agent>` |
-| ask the user | `AskUserQuestion` |
+| ask the user | `AskUserQuestion`, with `options` and `option_help`; numbered plain text when the tool is absent |
 | use a skill | `Skill` tool, by skill name |
 | agent definitions | `agents/*.md` (installed as `agentsDir`) |
 

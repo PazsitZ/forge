@@ -72,10 +72,16 @@ guessing.
 - **Verbs**: `start --args "<task|plan|run dir>"`, `next --run <dir>`, `status --run <dir>`,
   `doctor`. There is no `resume` verb; continuing a run is `next --run <dir>`.
 - **Actions**: branch on `action` — `invoke_agent` (`agent`, `task_prompt`), `ask_user`
-  (`question`, `options`, `header`, `present_first`, `digest`, `follow_up`, `policy`, `auto`,
-  and `cause`/`count`/`cap` on `rework_cap`), `wait` (`waiting_for`), `done` (`summary`,
-  `details`), `abort` (`reason`), `error` (`error`, `escape`). `note` and `interpretation` ride
-  along on other actions and are printed, not acted on. Never stop on `wait` or `note`.
+  (`question`, `options`, `option_help`, `header`, `present_first`, `digest`, `follow_up`,
+  `policy`, `auto`, and `cause`/`count`/`cap` on `rework_cap`), `wait` (`waiting_for`),
+  `done` (`summary`, `details`), `abort` (`reason`), `error` (`error`, `escape`). `note` and
+  `interpretation` ride along on other actions and are printed, not acted on. Never stop on
+  `wait` or `note`.
+- **Offering a choice**: `options` in order, each with its `option_help` line beside it — as a
+  picker when the host has a question tool, as numbered text when it does not. The driver
+  writes the descriptions so that both presentation paths ask one question; a host that adds,
+  drops, reorders or rewords a choice has answered the gate itself. A label, its number and
+  free text all return through the same `next`.
 - **Dispatch**: pass `task_prompt` to the named agent verbatim. No additions, no reformatting.
 - **One path to read**: an `ask_user` names exactly one file, `present_first.path`. Read it,
   print it in full under `present_first.heading`, print `digest`, then ask. Read nothing else to

@@ -395,6 +395,12 @@ export const GATES = {
   plan_approval: {
     header: 'Plan review',
     options: [OPTION.APPROVE, OPTION.REVISE, OPTION.ABORT],
+    // What each choice does, in the driver's words, for the host to show beside it (F-11).
+    help: {
+      [OPTION.APPROVE]: 'Invoke the coder to implement plan.md as written.',
+      [OPTION.REVISE]: 'Invoke the planner again with your correction. The plan is rewritten before any code is written.',
+      [OPTION.ABORT]: 'Stop the run. Files written so far stay where they are and nothing further runs.',
+    },
     followUp: 'What corrections should the planner make?',
     genericQuestion: 'Plan ready for review — how would you like to proceed?',
     artifact: RUN_FILES.PLAN,
@@ -407,6 +413,12 @@ export const GATES = {
   coder_unsure: {
     header: 'Coder uncertain',
     options: [OPTION.GO_BACK_TO_PLANNER, OPTION.PROCEED_ANYWAY, OPTION.CLARIFY],
+    // What each choice does, in the driver's words, for the host to show beside it (F-11).
+    help: {
+      [OPTION.GO_BACK_TO_PLANNER]: "Invoke the planner with the coder's concern, so the plan changes before the code does.",
+      [OPTION.PROCEED_ANYWAY]: 'Accept the work as it stands and invoke the qa-reviewer on it.',
+      [OPTION.CLARIFY]: 'Send the coder an instruction you write, and invoke it again on the same plan.',
+    },
     followUp: 'What clarification should the coder receive?',
     genericQuestion: 'The coder finished without full certainty. How would you like to proceed?',
     artifact: HANDOFF_FILE[STAGES.CODER],
@@ -417,6 +429,12 @@ export const GATES = {
   review_approval: {
     header: 'Review approval',
     options: [OPTION.APPROVE, OPTION.FIX, OPTION.ABORT],
+    // What each choice does, in the driver's words, for the host to show beside it (F-11).
+    help: {
+      [OPTION.APPROVE]: 'Accept the findings as they stand and invoke the test-writer.',
+      [OPTION.FIX]: 'Send the findings back: to the coder, or to the test-writer if your answer names a test file.',
+      [OPTION.ABORT]: 'Stop the run with the findings unaddressed. The findings file stays in the run directory.',
+    },
     followUp: 'What fix instruction should the coder apply?',
     genericQuestion: 'Review findings ready — how would you like to proceed?',
     artifact: RUN_FILES.REVIEW_FINDINGS,
@@ -436,12 +454,24 @@ export const GATES = {
   rework_cap: {
     header: 'Rework limit reached',
     options: [OPTION.RETRY, OPTION.PROCEED_ANYWAY, OPTION.ABORT],
+    // What each choice does, in the driver's words, for the host to show beside it (F-11).
+    help: {
+      [OPTION.RETRY]: 'Give this loop one more round, then the limit returns. Names the artifact to fix first.',
+      [OPTION.PROCEED_ANYWAY]: 'Move to the next stage with this loop still unresolved.',
+      [OPTION.ABORT]: 'Stop the run. The artifact that hit the limit is left as it is.',
+    },
     genericQuestion: 'The limit for this kind of rework has been reached. How would you like to proceed?',
     free_text: null,
   },
   testwriter_unsure: {
     header: 'Test-writer uncertain',
     options: [OPTION.PROCEED_ANYWAY, OPTION.FIX_ISSUE, OPTION.ABORT],
+    // What each choice does, in the driver's words, for the host to show beside it (F-11).
+    help: {
+      [OPTION.PROCEED_ANYWAY]: 'Accept the tests as they are and invoke the docs-writer.',
+      [OPTION.FIX_ISSUE]: 'Send the suspected product bug back to the coder, who must fix it or argue it away.',
+      [OPTION.ABORT]: 'Stop the run with the doubt unresolved.',
+    },
     genericQuestion: 'The test-writer finished without full certainty. How would you like to proceed?',
     artifact: HANDOFF_FILE[STAGES.TEST_WRITER],
     heading: 'Test-writer handoff',
@@ -451,6 +481,12 @@ export const GATES = {
   agent_output_invalid: {
     header: 'Agent output invalid',
     options: [OPTION.RETRY, OPTION.PROCEED_ANYWAY, OPTION.ABORT],
+    // What each choice does, in the driver's words, for the host to show beside it (F-11).
+    help: {
+      [OPTION.RETRY]: 'Invoke the same agent again with the defect list appended to its prompt.',
+      [OPTION.PROCEED_ANYWAY]: 'Route on the best reading of the handoff that exists. Unverified fields go through as read.',
+      [OPTION.ABORT]: 'Stop the run. The run directory is left as it is, for a person to read or repair.',
+    },
     genericQuestion: `The last ${RETRY_CAP} handoffs for this stage were rejected. How would you like to proceed?`,
     // The artifact differs per stage, so this gate names no `artifact`: the
     // builder resolves it from the stage that was rejected (R-P2-4).
@@ -467,6 +503,11 @@ export const AMBIGUITY_GATE = {
   id: 'mode_ambiguous',
   header: 'Ambiguous input',
   options: [OPTION.TREAT_AS_IDEA, OPTION.ABORT],
+    // What each choice does, in the driver's words, for the host to show beside it (F-11).
+    help: {
+      [OPTION.TREAT_AS_IDEA]: 'Start a new run and let the planner interview you about the idea.',
+      [OPTION.ABORT]: 'Do nothing. No run directory is created.',
+    },
 };
 
 // R-P2-5: the docs gate is new to the auto path (P4 consumes it), so its option
@@ -476,6 +517,12 @@ export const AMBIGUITY_GATE = {
 GATES.docs_sync = {
   header: 'Docs sync',
   options: [OPTION.APPLY, OPTION.SKIP, OPTION.ABORT],
+    // What each choice does, in the driver's words, for the host to show beside it (F-11).
+    help: {
+      [OPTION.APPLY]: 'Invoke the docs-writer to make the edits it listed, then finish the run.',
+      [OPTION.SKIP]: 'Finish the run and leave the listed doc edits undone.',
+      [OPTION.ABORT]: 'Stop the run before the summary. The docs update is neither applied nor dismissed.',
+    },
   followUp: 'How should each pending document be updated?',
   genericQuestion: 'Living docs need a decision — how would you like to proceed?',
   artifact: RUN_FILES.DOCS_UPDATES,
@@ -485,6 +532,21 @@ GATES.docs_sync = {
 };
 
 export const GATE_ID = Object.fromEntries(Object.keys(GATES).map((id) => [id, id]));
+
+/**
+ * The line to show beside each option (F-11).
+ *
+ * A picker tool needs a description per choice and prose wants the same line after the
+ * label. The driver writes both, because a host that invents a description is authoring part
+ * of the decision it is only meant to relay — and because the two presentation paths must
+ * not end up showing the human different questions.
+ */
+export function optionsHelp(options, help = {}) {
+  return options.map((label) => ({
+    label,
+    help: help[label] || 'The driver has no description for this option; the label is the answer.',
+  }));
+}
 
 // ---- gate policy (R-P4-1) -------------------------------------------------
 

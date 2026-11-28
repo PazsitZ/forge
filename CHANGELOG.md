@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-11-26 — pi port: generate a pi install from the generic tree
+
+Pi is a third host, and copying files into it went wrong twice: ports drifted behind this tree by
+weeks (`docs-writer` had no design-doc closure, the dispatcher no `post-docs-writer` stage), and
+their `model:` lines pointed at llama-swap role aliases that pi no longer resolves. Manual copies
+also forked per repo — ten project-local `.pi/agents` trees, none identical, the newest silently
+shadowing the user-level install.
+
+**Added**
+- `scripts/pi-port/sync.py` — `build` / `check` / `install` / `install-project` / `retire-project`.
+  Installs to `~/.pi/agent/{agents,prompts,skills}`; project `.pi/` only where an override is real.
+- Tool and gate mapping: `Task`→`subagent`, `Glob`→`find`, `Grep`→`grep`, `Skill`→`/skill:<name>`;
+  `AskUserQuestion`/`ask_questions`→`ask_user_question`, with the Copilot gate tier dropped.
+- `model:` lines emitted commented out with current llama-swap ids, so agents inherit the session
+  model until tiering is wanted.
+- Path placeholders left unresolved, resolved per project at run time from a `## forge pipeline`
+  block in `AGENTS.md` — one install serves every repo.
+- `scripts/pi-port/overrides/` — pi-only `hypothesis-generator`, `hunter`, `judge` (the `/bughunt`
+  pipeline; `hunter` stands in for upstream's inline hunter text, which pi cannot express) and the
+  `qa-reviewer` smell catalogue, appended rather than merged into the generic file.
+
+**Known limit**
+- `curate-learnings` still reads Claude Code transcripts. Pi writes sessions elsewhere, so on pi it
+  reports *no evidence available* and nominates nothing. The scanner needs a pi reader.
+
+
 ## 2026-08-06 — curate-learnings: episode-based promotion behind a manual gate
 
 Promotion is the skill's only irreversible-in-effect action — it writes into `AGENTS.md` or the

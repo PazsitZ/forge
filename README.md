@@ -1,4 +1,4 @@
-# Forge 
+# Forge
 
 **Structured, multi-agent development pipeline**
 
@@ -6,10 +6,16 @@
 
 ---
 
-A drop-in set of Claude Code / CoPilot agent definitions and a slash command that turn a task description
-into reviewed, tested code — with human approval gates at each major stage.
-Language and framework agnostic. Configurable for any project via five placeholders.
-(Applicable for any other agentic tool with the correct placing of agents skill and command.)
+Forge turns a task description or a design document into reviewed, tested, documented code.
+A planner, coder, qa-reviewer, test-writer and docs-writer work the task in sequence; you approve
+the plan and the review findings before either moves on. A dispatcher agent reads each agent's
+handoff log and decides what runs next — the routing rules are written down in one place instead of
+invented per run, so the fifth change of your day follows the same protocol as the first.
+
+It is markdown: seven agents, one orchestrator (`commands/forge.md`), four skills. Nothing to
+compile, no runtime dependency, no service. Language- and framework-agnostic — four placeholders
+adapt it to a project. Written for Claude Code and GitHub Copilot; any harness that can dispatch a
+named subagent and run a command file can host it.
 
 <p align="center">
   <picture>
@@ -23,294 +29,142 @@ Language and framework agnostic. Configurable for any project via five placehold
 <summary>Text version</summary>
 
 ```
-  [design-doc]  ←── optional, interview-driven
-       │
-       ▼
-idea, or design/plan doc in {docs-dir}/todo/
-       │
-   [planner]  ←── interview-me Skill
-       │
-  approval gate ──► you
-       │
-    [coder]
-       │
-  [qa-reviewer]
-       │
-  approval gate ──► you
-       │
-  [test-writer]
-       │
-  [docs writer]
-       │
-     done
+[design-doc]  ← optional, interview-driven
+
+idea or doc → [planner] → ✋ you approve → [coder] → [qa-reviewer]
+              → ✋ you approve → [test-writer] → [docs-writer] → done
+
+back-edges: coder → planner · qa-reviewer → coder · test-writer → coder
 ```
 
 </details>
 
-Escalation paths run in both directions — the coder can send ambiguous requirements back to
-the planner; the qa-reviewer can send bugs back to the coder; the test-writer can surface
-source bugs before they reach you; the docs-writer asks rather than guessing at a living
-document it is not sure about.
+Escalation runs both ways: the coder sends ambiguous requirements back to the planner, the
+qa-reviewer sends bugs back to the coder, the test-writer surfaces source bugs before they reach
+you, and the docs-writer asks rather than guessing at a document it is unsure about.
+
+---
+
+## Why this exists
+
+- **Prompting an agent once gets you code, not a change.** No plan you approved, no independent
+  review, no tests added, documentation that quietly drifts. Forge makes each of those a stage with
+  an artifact.
+- **A protocol instead of a reroll.** Every stage has a written contract — what it reads, what it
+  writes, what it may never touch (the coder writes no test files, the reviewer edits nothing). The
+  orchestrator may not implement anything itself; caught doing that, it recovers via the dispatcher.
+- **Uncertainty is surfaced, not averaged out.** Each handoff log carries a certainty grade. The
+  dispatcher routes `sure` work silently and stops at everything else.
+- **A run leaves a record** — plan, one handoff log per stage, review findings, documentation audit
+  log, in one directory. Which is also what lets you resume an interrupted run.
+
+How the pipeline evolved: [Building an Agentic Dev Pipeline — From Ad-Hoc Prompting to a Repeatable
+Protocol](https://dev.pazsitz.hu/building-an-agentic-dev-pipeline-from-ad-hoc-prompting-to-a-repeatable-protocol/)
+
+---
+
+## Use cases
+
+1. **Gated feature work** — `/forge "add email notifications when a job finishes"`: interview,
+   plan, you approve, build, review, you approve again, tests, docs.
+2. **Design-first work with contested scope** — `/design-doc "…"` settles *what and why* and stops;
+   `/forge {docs-dir}/todo/<doc>.md` executes it, and the design document closes itself out.
+3. **A change you want traceable** — six weeks later the run directory still says what was planned,
+   what the reviewer found, what tests were added and which documents were edited.
+
+**For you if** you already work in Claude Code or Copilot with a `CLAUDE.md`; you want the same
+protocol every time instead of re-prompting from scratch; your project has documentation worth
+keeping in sync and tests worth growing.
+
+**Not for** one-line edits and throwaway spikes, where the gates cost more than they return; repos
+with no runnable tests and no written conventions, where the review and test stages have nothing to
+check against.
 
 ---
 
 ## Requirements
 
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) / CoPilot / [pi](https://pi.dev)
-  (any recent version). The routing lives in a Node driver, so a host only needs a shell and a way
-  to dispatch a subagent — see [`docs/pi-agentic-pipeline-guide.md`](docs/pi-agentic-pipeline-guide.md).
-- A project with a `CLAUDE.md` at its root
-- Node.js — required. The orchestration driver (`scripts/forge-driver.mjs`) runs the pipeline;
-  forge does not fall back to LLM-driven routing.
+- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) or GitHub Copilot, any recent
+  version. What a host must provide: named subagent dispatch, a command or prompt file, and a way to
+  ask you a question with options.
+- A project with a `CLAUDE.md` at its root (Copilot: `copilot-instructions.md`) — the agents read it
+  as the source of project conventions.
+- Nothing else. No runtime, no packages, no daemon.
 
 ---
 
 ## Installation
 
-### Claude
-1. Copy the `agents/`, `commands/`, `scripts/`, and `bootstrap.md` into your project's
-   `.claude/` directory:
+Copy this tree into `.claude/` (Claude Code) or `.github/` (Copilot). On Copilot, put
+`commands/forge.md` under `agents/` instead — with no command mechanism, `forge` runs as an agent
+that you invoke with the task as its argument.
 
-   ```
-   .claude/
-     agents/
-       coder.md
-       docs-writer.md
-       planner.md
-       qa-reviewer.md
-       researcher.md
-       test-writer.md
-     commands/
-      forge.md
-     scripts/
-       forge-driver.mjs
-       prompts/
-         planner-idea-first.md
-         planner-doc-first.md
-         planner-escalation.md
-         planner-revise.md
-         coder-implement.md
-         coder-clarify.md
-         coder-fix-review.md
-         coder-fix-user.md
-         coder-fix-testbug.md
-         qa-reviewer.md
-         test-writer.md
-         docs-writer.md
-     skills/
-      interview-me/
-       SKILL.md
-      design-doc/
-       SKILL.md
-      explore-space/
-       SKILL.md
-      curate-learnings/
-       SKILL.md
-       references/
-       scripts/
-     bootstrap.md          ← fill this in first
-   ```
+```
+<target>/
+  agents/
+    planner.md  coder.md  qa-reviewer.md  test-writer.md
+    docs-writer.md  dispatcher.md  researcher.md
+  commands/forge.md          ← Claude Code; Copilot: under agents/
+  skills/
+    interview-me/  design-doc/  explore-space/
+    curate-learnings/        ← Claude-only: reads Claude session transcripts for usage evidence;
+                               on Copilot it reports "no evidence available" and proposes nothing
+  bootstrap.md               ← fill this in first
+```
 
-### CoPilot
-1. Copy the `agents/`, copy `commands/forge.md` -> `agents/`, copy `skills/interview-me` -> `skills/`, copy `prompts/`, copy `scripts/` -> `.github/scripts/`, and `bootstrap.md` into your project's `.github/` directory:
+Then:
 
-   ```
-   .github/
-     agents/
-       coder.md
-       docs-writer.md
-       forge.md
-	     planner.md
-       qa-reviewer.md
-       researcher.md
-       test-writer.md
-     prompts/
-       forge.prompt.md
-	 skills/
-	   interview-me/
-	     SKILL.md
-     design-doc/
-       SKILL.md
-     explore-space/
-       SKILL.md
-     scripts/
-       forge-driver.mjs
-       prompts/
-         ... (same set as the Claude tree above)
-     bootstrap.md          ← fill this in first
-   ```
-
-   `skills/curate-learnings` is Claude-only: it measures usage from Claude Code session
-   transcripts (`~/.claude/projects/<slug>/*.jsonl`). Under CoPilot it finds no transcripts,
-   reports "no evidence available", and proposes no evictions.
-
-2. Open `bootstrap.md` with your LLM and fill in the five project-level placeholders.
-   The guide walks through each one and tells you what to remove if a concept doesn't apply.
-   
-+ align models to use in agents frontmatter to fit your provider options. Follow the grades of models:
-	planner	-> deep thinking model
-	coder, qa-reviewer, test-writer, docs-writer	-> smart model
-	researcher -> fast/cheap model
-
-3. Run `/forge` inside your coding agent.
-
-### pi
-Pi is the host the host-neutrality claim was tested on, and the one with a committed example run.
-Four steps:
-
-1. Install pi's example **subagent extension** once, globally — and read its two files first, they
-   spawn subprocesses.
-2. Copy the pipeline per [`bootstrap.md`](bootstrap.md)'s install layout, with the host-side files
-   in `.pi/`: stage definitions in `.pi/agents/`, `/forge` as a prompt template. The project must
-   be trusted (`~/.pi/agent/trust.json`) or `.pi/` never loads.
-3. Set each agent's `model:` to a concrete `provider/model` your pi can reach — pi resolves no
-   aliases — and keep `subagent` in the `tools` of any agent that dispatches the researcher.
-4. `node scripts/forge-driver.mjs doctor` must answer `status: ok` before the first run.
-
-The host contract the loader hands out is
-[`scripts/prompts/executors/pi.md`](scripts/prompts/executors/pi.md);
-[`docs/pi-agentic-pipeline-guide.md`](docs/pi-agentic-pipeline-guide.md) maps every forge concept
-onto a pi equivalent and records what a real run taught us.
+1. Open `bootstrap.md` with your LLM and fill in the [four placeholders](#placeholders); it says what
+   to delete when a concept does not apply. Leave the *runtime* tokens (`{ts}`, `{feature}`, …)
+   alone — the pipeline fills those at run time.
+2. Match each agent's `model:` frontmatter to what your provider offers: planner on a deep-thinking
+   model; coder, qa-reviewer, test-writer and docs-writer on a smart one; dispatcher and researcher
+   on a fast, cheap one.
+3. Run `/forge`.
 
 ---
 
 ## Usage
 
 ```
-/design-doc "rework how jobs report progress"      ← optional, writes a design doc
-explore options for offline mode                   ← explore-space: scored top-3 for a vague idea
-/forge "add email notifications when a job finishes"
-/forge {docs-dir}/todo/my-feature.md
-/forge {workflow-dir}/run-20260516-125849
+/forge "add email notifications when a job finishes"    ← idea-first: interviews you, then plans
+/forge {docs-dir}/todo/my-feature.md                    ← doc-first: reads the plan or design doc
+/forge {workflow-dir}/run-20260516-125849               ← resume: re-enters at the most advanced stage
+/design-doc "rework how jobs report progress"           ← optional Stage 0, writes a design doc and stops
 ```
 
-`/design-doc` is the optional pre-design step described below — it settles the design and stops.
-
-The first `/forge` form interviews you to clarify scope, then plans and builds.
-The second form reads an existing plan document and picks up from there.
-The third form resumes an aborted run — the pipeline re-enters at the most advanced completed stage.
-
-Under `/forge` there are four commands, and the host's whole job is executing the action one
-returns:
-
-```
-node scripts/forge-driver.mjs start  --args "<task | plan doc | run dir>"
-node scripts/forge-driver.mjs next   --run <run-dir>   # after an agent returns, or to answer a gate
-node scripts/forge-driver.mjs status --run <run-dir>   # read-only: where it got to, and what's next
-node scripts/forge-driver.mjs doctor                   # install health; exit 1 when it is not
-```
-
-An answer goes back on stdin behind a quoted delimiter, so a correction carrying `$`, backticks or
-newlines arrives unchanged:
-
-```bash
-node scripts/forge-driver.mjs next --run {workflow-dir}/run-20260516-125849 <<'FORGE_ANSWER'
-fix: the retry must not swallow KeyboardInterrupt
-FORGE_ANSWER
-```
+Each run gets `{workflow-dir}/run-{ts}/`: `plan.md`, one handoff log per stage, `review-findings.md`
+for the test-writer, and `docs-updates.md` logging every documentation edit. The final summary names
+the files written, the test result, the changelog entry, and which living docs were updated or left
+pending your decision.
 
 ---
 
-## Pre-design Phase
+## How a run goes
 
-`design-doc` is an optional Stage 0. Invoke it as `/design-doc "…"`, or by asking for a design,
-planning, analysis, or architecture-decision document. It interviews you the same way the
-planner does, then writes the document and stops — it never implements.
-
-**What it produces.** A decision document at `{docs-dir}/todo/<slug>-design.md` (or
-`<slug>-analysis.md` when it diagnoses an existing system rather than proposing a change), with
-four sections that are always present — Context, Decisions, Affected files, Open questions —
-plus optional sections such as Risks, Failure modes, or an Evaluation plan, added only when the
-topic warrants them. Frontmatter carries `status: design | needs-decision | accepted`. See
-[`skills/design-doc/SKILL.md`](skills/design-doc/SKILL.md) for the full contract.
-
-**What it deliberately does not produce.** No Reachability table, no ordered implementation
-steps, no line-level scope. The design doc owns *what and why*; the planner owns *where and
-how*. That split is the point of the two-step flow — you settle the design at a high level
-first, and the planner's job narrows to breaking those decisions down into a spec the coder can
-execute without re-deciding anything.
-
-**Chaining.** The document is directly ingestible by forge's doc-first mode:
-
-```
-/design-doc "rework how jobs report progress"
-/forge {docs-dir}/todo/job-progress-design.md
-```
-
-The planner reads the document, settles any `[BLOCKING]` item with you before researching,
-re-verifies every path it names, and treats decisions already recorded there as binding. It
-records the path as `source_doc`, and the docs-writer closes the document out at the end of the
-run — see [Design-doc closure](#design-doc-closure).
-
-**When it is worth it.** Reach for the two-step flow when the scope is broad or contested, when
-several approaches have real trade-offs, or when the decision should outlive the run that
-implements it. For a well-understood change, `/forge "…"` interviews you directly and skips
-the extra artifact.
-
----
-
-## Pipeline stages
-
-| Stage | Agent | What it does |
-|-------|-------|-------------|
-| 1 | **planner** | Interviews you, explores the codebase, writes `plan.md` |
+| Stage | Who | What happens |
+|-------|-----|--------------|
+| 1 | **planner** | Interviews you (or reads the doc), explores the codebase, writes `plan.md` |
 | ✋ | *approval gate* | You review the plan before any code is written |
 | 2 | **coder** | Implements the plan; never writes test files |
-| 3 | **qa-reviewer** | Reviews touched files; writes `review-findings.md` for test-writer |
-| ✋ | *approval gate* | You review findings before tests are written |
-| 4 | **test-writer** | Writes and runs tests; escalates source bugs to coder |
-| 5 | **docs-writer** | Writes a changelog entry in `{docs-dir}/changes`, syncs living docs in `{living-docs-dir}`, closes out the source design doc |
+| 3 | **qa-reviewer** | Reviews the touched files; writes `review-findings.md` for the test-writer |
+| ✋ | *approval gate* | You review the findings before tests are written |
+| 4 | **test-writer** | Writes and runs tests; escalates source bugs to the coder |
+| 5 | **docs-writer** | Changelog entry in `{docs-dir}/changes`, syncs living docs in `{living-docs-dir}`, closes out the source design doc |
+| — | **dispatcher** | Runs after every stage: reads the handoff log, returns the routing decision |
 
-Routing between stages — including escalation, the rework budgets and the approval gates — is
-decided entirely by `scripts/forge-driver.mjs`, not by an LLM. There is no orchestrator agent:
-the host instruction is a thin loader that relays the driver's `invoke_agent` / `ask_user` /
-`wait` / `done` / `abort` actions and nothing else.
+**The approval gates always run** — they are not certainty-gated. You can approve, ask for a fix
+(the stage re-runs with your instruction), or abort.
 
-**Researcher** is a read-only sub-agent dispatched on demand by the planner, coder, and
-docs-writer to answer specific codebase questions without polluting their context.
-
-### Living documentation sync
-
-The docs-writer does not stop at the changelog. It builds a keyword set from the plan and the
-coder's handoff log, dispatches researchers over `{living-docs-dir}` to find documents the
-change affects — `*-documentation*` files, `todo/` backlogs, architecture and usage guides —
-and grades each candidate before touching it:
-
-| Grade | Action |
-|-------|--------|
-| `sure` | Related and demonstrably stale — apply a surgical edit |
-| `unsure` | Related but the correct wording or scope is a judgment call — leave it, ask you |
-| `dont-know` | Cannot tell if it is related — leave it, ask you |
-
-Append-only history is never touched: `{docs-dir}/changes`, `{workflow-dir}` run directories,
-dated archive files, and `{docs-dir}/lessons/`. Todo entries are marked done, never deleted.
-
-Every modification is recorded with file paths and pre-edit line ranges in
-`{workflow-dir}/run-{ts}/docs-updates.md` — written on every run, including runs that changed
-no documentation.
-
-### Design-doc closure
-
-When a run started from a design doc (`/forge {docs-dir}/todo/my-feature.md`), the planner
-records that path as `source_doc` and the docs-writer closes it out at the end. It checks the
-document's decisions, affected files, `[BLOCKING]` and `[VERIFY]` items, and the test result
-against what the run actually delivered:
-
-- **All delivered** → frontmatter gets `status: final` and a `completed:` date. If
-  `{docs-dir}/archive` exists, the document moves there; if not, it stays put — the directory
-  is never created for you.
-- **Partly delivered** → nothing is touched. The outstanding items are listed in
-  `docs-updates.md`. A large design doc consumed by several runs stays open on purpose.
-- **Ambiguous** → surfaced to you at the docs gate rather than decided.
-
-The document body is never rewritten and no frontmatter key other than `status` and
-`completed` is changed — a design doc records what was decided, not what was built.
+**Researcher** is a read-only sub-agent the planner, coder and docs-writer dispatch on demand, to
+answer codebase questions without polluting their own context.
 
 ---
 
 ## Routing and certainty grades
 
-The driver reads a `certainty` field from every handoff log's JSON payload:
+Every handoff log opens with a JSON block carrying a `certainty` field. The dispatcher reads it and
+returns a decision; the orchestrator executes that decision and nothing else:
 
 | Grade | Action |
 |-------|--------|
@@ -318,141 +172,86 @@ The driver reads a `certainty` field from every handoff log's JSON payload:
 | `unsure` | Pauses and surfaces a question to you |
 | `dont-know` | Pauses and tells you what information is missing |
 
-Work that goes back for another round is budgeted **per cause**, not per stage: sending the plan
-back for revision, sending code back because the reviewer escalated, and sending it back because
-the tests failed are three different budgets of three rounds each. That way a run that needed two
-review fixes and one test fix keeps its full revision allowance, instead of being stopped by a
-counter that mixed unrelated loops.
-
-When one budget runs out, the driver asks you at a single gate — `Rework limit reached` — naming
-the loop, how many rounds it spent, and what each option does:
-
-| Option | Effect |
-|--------|--------|
-| **Retry** | one more round of that loop, and only that one |
-| **Proceed anyway** | accept the work as it stands and move to the next stage — the gate says which |
-| **Abort** | stop, with the cause in the reason |
-
-Whichever you choose is recorded, so a finished run still shows where the limits were spent.
+The dispatcher is read-only: it never writes a file and never implements work. Escalation is capped
+at **three loops on any single stage** — after that the pipeline surfaces to you regardless of
+certainty, with the reason and the offending findings.
 
 ---
 
-## Watching a run
+## Documentation that keeps up
 
-Every run directory is self-describing, and you never have to read prose to find out where a run
-stands:
+The docs-writer does not stop at the changelog. It builds a keyword set from the plan and the
+coder's handoff log, dispatches researchers over `{living-docs-dir}` to find documents the change
+affects — `*-documentation*` files, `todo/` backlogs, architecture and usage guides — and grades each
+candidate before touching it: `sure` (related and demonstrably stale) gets a surgical edit; `unsure`
+(right document, wording or scope a judgment call) and `dont-know` are both left alone and asked
+about.
 
-```
-node scripts/forge-driver.mjs status --run {workflow-dir}/run-20260516-125849
-```
+Append-only history is never touched (`{docs-dir}/changes`, run directories, dated archives,
+`{docs-dir}/lessons/`); todo entries are marked done, never deleted. Every modification — and every
+item left pending — lands in `docs-updates.md` with paths and pre-edit line ranges.
 
-It answers with the stage, what it is waiting on (`user`, `agent`, or nothing), the open gate and
-the file you should read for it, the rework budget spent per cause, the last action, the last
-thing that went wrong, the artifacts present, and the exact command that continues the run.
-`status` is a read: it changes nothing, so call it as often as you like. It never advances a run —
-only answering does.
-
-Two files back that up. `.forge-state.json` is the run's memory and carries the driver version
-that wrote it; a state file an older driver wrote is refused rather than guessed at, and the error
-tells you how to proceed. `events.jsonl` is the decision trail — one JSON line per decision the
-driver made, recording what you were asked, what you answered, how the answer was read, which
-template it rendered, and what was rejected. It is append-only, and a run whose trail cannot be
-written still runs.
+A run that started from a design doc also closes it out: delivered in full → `status: final` (and
+moved to `{docs-dir}/archive`, if that directory already exists); partly → nothing touched, the rest
+listed; ambiguous → asked at the docs gate. The body is never rewritten — a design doc records what
+was decided, not what was built.
 
 ---
 
-## Unattended runs
+## Pre-design: `/design-doc` and `explore-space`
 
-The pipeline can run with nobody at the keyboard. The routing is identical either way; what changes
-is who answers the gate.
+`/design-doc "…"` is an optional Stage 0 — also triggered by asking for a design, planning, analysis
+or architecture-decision document. It interviews you the way the planner does, writes the document,
+and stops. Never implements.
+
+- **Produces** `{docs-dir}/todo/<slug>-design.md` (or `<slug>-analysis.md` for a diagnosis) with
+  Context, Decisions, Affected files and Open questions always present, plus optional Risks /
+  Failure modes / Evaluation plan; frontmatter `status: design | needs-decision | accepted`. Full
+  contract: [`skills/design-doc/SKILL.md`](skills/design-doc/SKILL.md).
+- **Deliberately does not produce** a Reachability table, ordered implementation steps, or
+  line-level scope. The design doc owns *what and why*, the planner owns *where and how* — so the
+  planner breaks settled decisions down without re-deciding any of them.
+- **Chains directly** into the pipeline. The planner settles any `[BLOCKING]` item with you first,
+  re-verifies every path the doc names, treats recorded decisions as binding, and records the path as
+  `source_doc`.
 
 ```
-node scripts/forge-driver.mjs start --args "feature.md" --policy auto
+/design-doc "rework how jobs report progress"
+/forge {docs-dir}/todo/job-progress-design.md
 ```
 
-`--policy auto` is set once, at `start`, and sticks with the run — resumed and continued, not just
-the first turn. The default is `--policy human`, which is the ordinary interactive pipeline.
+**`explore-space`** fires when the idea is too vague to interview on: it writes an evaluation rubric
+first, runs three persona passes (pragmatist, architect, contrarian), and returns a scored top-3 to
+pick or mix from. It decides nothing.
 
-Auto answers gates from a fixed table and nothing else. A clean plan is approved; a review with
-findings goes back to the coder once, and if the reviewer still reports problems the run aborts for
-a human rather than looping. A coder that says it does not know, a malformed handoff at its cap, and
-a rework budget that has run out are all aborts: the answer would have to be invented, so the driver
-refuses instead, naming the gate and the artifact you need. Living-doc updates are skipped and left
-listed in the run directory for you to apply later.
-
-Interactive gates show what auto would have chosen, and why, on one line under the question. It is a
-courtesy, never a replacement — the gate waits for you, and your answer wins.
-
-`hooks/tool_guard.py` is the companion for unattended runs: a `PreToolUse` hook that blocks force
-pushes, `git reset --hard`, recursive deletes, writes outside the project and piping a URL into a
-shell, with a reason the model reads and can route around. Install it wherever
-`scripts/nightly/nightly-settings.json` says; without it, an overnight run will do whatever it is
-asked to.
-
-One honest limit on host neutrality: the **driver and the two executor templates are host-neutral**
-(Claude Code and pi, checked by `p5_*`), but the **nightly harness is Claude-only today**.
-`scripts/nightly/nightly-forge.sh` names `CLAUDE_BIN` and passes Claude's flags
-(`--output-format json`, `--permission-mode dontAsk`), so an overnight batch runs one vendor's CLI.
-The check that keeps host flags out of `*.md` and `*.mjs` does not cover `*.sh`. Making the
-unattended runner take any host is tracked as the `FORGE_HOST_CMD` port in
-`docs/todo/forge-driver-v2-fix-options.md`.
+Take the two-step flow when scope is broad or contested, several approaches carry real trade-offs, or
+the decision should outlive the run that implements it. Otherwise `/forge "…"` interviews you
+directly and skips the extra artifact.
 
 ---
 
-## Configuration
+## Skills
 
-Paths live in `scripts/forge.json`, not in the driver:
-
-```json
-{
-  "docsDir": "docs",
-  "workflowDir": "docs/workflow",
-  "agentsDir": "agents",
-  "commandsDir": "commands",
-  "promptsDir": "scripts/prompts",
-  "skillsDir": "skills",
-  "maxRework": 3
-}
-```
-
-Resolution order is CLI, then environment (`FORGE_DOCS_DIR`, `FORGE_WORKFLOW_DIR`,
-`FORGE_AGENTS_DIR`, `FORGE_COMMANDS_DIR`, `FORGE_PROMPTS_DIR`, `FORGE_SKILLS_DIR`,
-`FORGE_MAX_REWORK`), then this file, then the defaults above. `agentsDir`, `commandsDir`,
-`promptsDir` and `skillsDir` resolve against the driver's checkout, because they belong to the
-install; `docsDir` and `workflowDir` resolve against the project you are running, because they
-belong to you — one install serves any number of projects. `maxRework` is the ceiling on any single
-rework budget (default 3); a run keeps the value it started with, so editing the file cannot move
-the goalposts under a loop that is already running.
-
-A value still holding a brace-wrapped placeholder is a startup error naming the key, not a
-directory someone creates by accident.
-
-`doctor` checks the install before you find a problem in the middle of a run:
-
-```
-node scripts/forge-driver.mjs doctor
-```
-
-It reports — and never repairs — configuration, node version, the modules, the templates (including
-a brace-wrapped token no driver fills), the agent definitions, the skills, whether the run directory is
-writable, where artifacts land, and the nightly guard. Exit code is 0 when healthy and 1 when it is
-not, so a nightly can preflight with it; `start` refuses to create anything while the install is
-unwell. `bootstrap.md` ends with this command for exactly that reason.
+| Skill | When | Output |
+|-------|------|--------|
+| [`interview-me`](skills/interview-me/SKILL.md) | planner and design-doc intake | questions that settle scope before anything is written |
+| [`design-doc`](skills/design-doc/SKILL.md) | optional Stage 0 | a decision document; never implements |
+| [`explore-space`](skills/explore-space/SKILL.md) | vague idea, before or instead of design-doc | a rubric and a scored top-3 |
+| [`curate-learnings`](skills/curate-learnings/SKILL.md) | maintenance, on request | prunes, merges and promotes lessons/memories from measured usage — Claude-only |
 
 ---
 
 ## Placeholders
 
-The agent, command, and driver files use five tokens that must be filled in for your project.
-See [`bootstrap.md`](bootstrap.md) for descriptions, guidance, and examples for each.
+Four tokens appear in the agent and command files. [`bootstrap.md`](bootstrap.md) gives descriptions,
+guidance and per-stack examples for each, plus the document directory layout.
 
 | Placeholder | What it represents |
 |-------------|-------------------|
 | `{config-module}` | The file that centralises all env vars and constants |
 | `{workflow-dir}` | Root directory for pipeline run artefacts |
-| `{docs-dir}` | Root directory for project documentation — changelog, todo, and lessons live in fixed subdirectories under it |
+| `{docs-dir}` | Root directory for project documentation — changelog, todo and lessons live in fixed subdirectories under it |
 | `{living-docs-dir}` | Documentation root the docs-writer keeps in sync |
-| `{driver-script}` | Path to `forge-driver.mjs` in your install layout |
 
 ---
 
@@ -460,72 +259,43 @@ See [`bootstrap.md`](bootstrap.md) for descriptions, guidance, and examples for 
 
 ```
 agents/
+  planner.md        produces plan.md from a task or an existing doc
   coder.md          writes code, never test files
-  docs-writer.md    writes changelog entry and syncs living docs, never modifies source files
-  planner.md        produces plan.md from task or existing doc
   qa-reviewer.md    reviews code, writes review-findings.md
-  researcher.md     read-only codebase explorer, discarded context
   test-writer.md    writes and runs tests, escalates source bugs
+  docs-writer.md    changelog entry + living-doc sync, never touches source files
+  dispatcher.md     routing brain — read-only, never writes files
+  researcher.md     read-only codebase explorer, context discarded on return
 commands/
-  forge.md          /forge slash command — thin executor of the driver's actions
-scripts/
-  forge-driver.mjs  entry point: parses the verb, emits the action, sets the exit code
-  forge.json        paths and the rework ceiling; env and CLI flags override it
-  forge/
-    contract.mjs    every name, value and gate definition the other modules share
-    machine.mjs     the stage machine: routing, gates, rework budgets
-    run.mjs         the verbs: start, next, status, doctor
-    policy-human.mjs    asks the person — and nothing else
-    policy-auto.mjs     the unattended gate table, and the caps that stop it looping
-    config.mjs      where things live: CLI, environment, forge.json, defaults
-    doctor.mjs      install health, reported and never repaired
-    ledger.mjs      rework budget per cause
-    log.mjs         stdout, and the append-only events.jsonl
-    validators.mjs  artifact contracts, checked before routing
-    gates.mjs       what a gate asks, built once for the live and the resumed view
-    state.mjs       run state: atomic writes, version refusal
-    handoff.mjs     reads and validates a handoff log
-    interpret.mjs   matches a free-text answer to a gate option
-    render.mjs      fills in a prompt template
-    paths.mjs util.mjs  small shared helpers
-  prompts/          per-stage task-prompt templates the driver renders
-    executors/      one host contract per host: claude.md, pi.md
-  nightly/          unattended runner, its settings, and the morning report
-hooks/
-  tool_guard.py     PreToolUse guard for unattended runs
-skills/  
-  interview-me/
-    SKILL.md        Skill used for interviewing
-  design-doc/
-    SKILL.md        optional Stage 0 — interviews, writes a decision document, stops
-  explore-space/
-    SKILL.md        ToT-lite — widens a vague idea into a scored top-3 shortlist
-  curate-learnings/
-    SKILL.md        prunes, merges and promotes lessons/memories from measured usage
-    references/     verdict policy and usage-ledger format
-    scripts/        transcript scanner (read-only, stdlib only)
+  forge.md          /forge — the orchestrator: sequence, gates, escalation
+skills/             see the Skills table above
 assets/
-  pipeline.py       generator for the two diagrams — regenerate, never hand-edit the SVG
-  pipeline-light.svg
-  pipeline-dark.svg animated pipeline diagram, switched on prefers-color-scheme
-examples/
-  workflow/         one complete run, redacted, kept as the worked example
-
+  pipeline-light.svg  pipeline-dark.svg   the diagram above
 bootstrap.md        placeholder guide for setting up a new project
 ```
 
 ---
 
-## Docs
-> Evolution of the pipeline and explanation of decision summarized here: [Building an Agentic Dev Pipeline — From Ad-Hoc Prompting to a Repeatable Protocol](https://dev.pazsitz.hu/building-an-agentic-dev-pipeline-from-ad-hoc-prompting-to-a-repeatable-protocol/)
+## In development
 
-- [`docs/pi-agentic-pipeline-guide.md`](docs/pi-agentic-pipeline-guide.md) — running the pipeline on pi.
-- [`docs/workflow-template.md`](docs/workflow-template.md) — what a run directory contains, field by field.
-- [`examples/workflow/run-20261031-125958/`](examples/workflow/run-20261031-125958/) — one unattended
-  run on pi from design doc to `done`: plan, every handoff, the event trail, the host transcript.
+Routing is being moved out of the dispatcher agent into a small script, so stage transitions, loop
+caps and recovery stop depending on how a model reads prose. It also brings an unattended mode and an
+install health check. **Not released** — there is no install path for it yet, and nothing in this
+README describes it.
 
 ---
 
+## Docs
+
+- [Building an Agentic Dev Pipeline — From Ad-Hoc Prompting to a Repeatable
+  Protocol](https://dev.pazsitz.hu/building-an-agentic-dev-pipeline-from-ad-hoc-prompting-to-a-repeatable-protocol/)
+  — how the pipeline evolved and why.
+- [`bootstrap.md`](bootstrap.md) — setup, placeholder by placeholder.
+- [`scripts/pi-port/README.md`](scripts/pi-port/README.md) — generate and keep in sync a pi
+  installation from this tree (`build` / `check` / `install` / `install-project`).
+- [`agents/`](agents/) — each stage's contract is the agent file itself.
+- [`CHANGELOG.md`](CHANGELOG.md) — what changed and why.
+
 ## License
 
-The rest of this repository is MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).

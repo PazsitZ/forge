@@ -781,6 +781,7 @@ const LANDED = {
   // N-B2: the loop itself, run against a stub driver — see the section above.
   p4_nightly_loop_reaches_done: ['N-B2', p4_nightly_loop_reaches_done],
   p4_nightly_loop_never_answers_a_gate: ['N-B2', p4_nightly_loop_never_answers_a_gate],
+  p4_nightly_dry_run_changes_nothing: ['F-16', p4_nightly_dry_run_changes_nothing],
   p4_nightly_argv_contract: ['AC-P4-10', p4_nightly_argv_contract],
   p4_tool_guard: ['AC-P4-11', p4_tool_guard],
   p4_single_machine_property: ['AC-P4-12', p4_single_machine_property],
@@ -915,6 +916,30 @@ function p4_nightly_loop_reaches_done(t) {
 
   const verdicts = fs.readdirSync(path.join(fixture.root, 'docs', 'nightly', 'done'));
   assert.deepEqual(verdicts, ['S-1.md'], 'a finished story leaves the queue');
+}
+
+// [F-16] A rehearsal must not consume the thing it rehearses. `--dry-run` created the story's real
+// branch, and a real run refuses to clobber an existing one — so rehearsing a story once silently
+// took it out of every later night, with the reason buried in a line about skipping.
+function p4_nightly_dry_run_changes_nothing(t) {
+  const fixture = scratchNightlyRepo(t, [{ action: 'done' }]);
+  const dry = spawnSync('bash', [path.join(fixture.root, 'scripts', 'nightly', 'nightly-forge.sh'), '--dry-run'], {
+    cwd: fixture.root, encoding: 'utf8', env: fixture.env, timeout: 120000,
+  });
+  assert.equal(dry.status, 0, `a dry run should succeed:\n${dry.stdout}\n${dry.stderr}`);
+  assert.match(dry.stdout, /\[dry-run\] would branch nightly\/S-1 from master/, `it should say what it would do:\n${dry.stdout}`);
+
+  const branches = spawnSync('git', ['-C', fixture.root, 'branch', '--list', 'nightly/*'], { encoding: 'utf8' }).stdout.trim();
+  assert.equal(branches, '', `--dry-run must not create the branch a real run needs: ${branches}`);
+  const worktrees = spawnSync('git', ['-C', fixture.root, 'worktree', 'list'], { encoding: 'utf8' }).stdout.trim().split('\n');
+  assert.equal(worktrees.length, 1, `--dry-run left a worktree behind:\n${worktrees.join('\n')}`);
+  assert.ok(fs.existsSync(path.join(fixture.root, 'docs', 'nightly', 'S-1.md')), 'a rehearsal leaves the story pending');
+  assert.ok(!fs.existsSync(path.join(fixture.root, 'docs', 'nightly', 'done')), 'a rehearsal must not consume the queue');
+
+  // The point of the guard: the night after a rehearsal still runs the story.
+  const real = runNightly(fixture);
+  assert.equal(real.status, 0, `the night after a rehearsal must still run the story:\n${real.stdout}\n${real.stderr}`);
+  assert.match(real.stdout, /done in \d+ step\(s\)/);
 }
 
 function p4_nightly_loop_never_answers_a_gate(t) {

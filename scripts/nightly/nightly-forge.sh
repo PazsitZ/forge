@@ -335,6 +335,18 @@ run_story() {
     started="$(date -Is)"; start_epoch=$(date +%s)
     log "── $story_id — $story_title"
 
+    # A rehearsal leaves the repository as it found it. Rehearsing used to create the real branch,
+    # and the real run refuses to clobber an existing one — so the documented `--dry-run` step
+    # poisoned the night it rehearsed: run it once and the story never runs. It now says what it
+    # would do and touches nothing.
+    if (( DRY_RUN )); then
+        log "   [dry-run] would branch $branch from $NIGHTLY_BASE into $worktree"
+        log "   [dry-run] would run: node scripts/forge-driver.mjs start --args docs/nightly/.incoming/$(basename "$story_file") --policy auto"
+        write_result "$story_id" "$story_title" "$branch" dry-run "not run — dry run" \
+            "$started" "$(date -Is)" 0 0 null "" ""
+        return 0
+    fi
+
     if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
         log "   branch $branch already exists — skipping to avoid clobbering it"
         write_result "$story_id" "$story_title" "$branch" skipped \
@@ -368,10 +380,7 @@ run_story() {
     mkdir -p "$worktree/docs/nightly/.incoming"
     cp "$story_file" "$worktree/$story_rel"
 
-    if (( DRY_RUN )); then
-        log "   [dry-run] would run: node scripts/forge-driver.mjs start --args $story_rel --policy auto"
-        verdict="dry-run"
-    else
+    if (( ! DRY_RUN )); then
         local err_log="$RESULTS_DIR/$story_id.pipeline.log"
         set +e
         run_pipeline "$worktree" "$story_rel" "$err_log"
@@ -429,24 +438,23 @@ run_story() {
         "$started" "$finished" "$(( end_epoch - start_epoch ))" "$exit_code" \
         "$LAST_COST" "$session" "$run_dir_rel" "$diffstat" "$commits"
 
-    # The story file is the queue: move it out so the next run does not retry it.
+    # The story file is the queue: move it out so the next run does not retry it. Only a real run
+    # gets here — a dry run returned above without touching the queue or git.
     local dest_dir="$NIGHTLY_DIR/done"
     local status_field="complete"
-    if [[ "$verdict" != "complete" && "$verdict" != "dry-run" ]]; then
+    if [[ "$verdict" != "complete" ]]; then
         dest_dir="$NIGHTLY_DIR/failed"
         status_field="$verdict"
     fi
 
-    if (( ! DRY_RUN )); then
-        python3 "$SCRIPT_DIR/story.py" stamp "$story_file" \
-            "status=$status_field" "branch=$branch" "run=$run_dir_rel" \
-            "verdict=$verdict" "started=$started" "finished=$finished"
-        mkdir -p "$dest_dir"
-        mv "$story_file" "$dest_dir/"
-    fi
+    python3 "$SCRIPT_DIR/story.py" stamp "$story_file" \
+        "status=$status_field" "branch=$branch" "run=$run_dir_rel" \
+        "verdict=$verdict" "started=$started" "finished=$finished"
+    mkdir -p "$dest_dir"
+    mv "$story_file" "$dest_dir/"
 
     log "   → $verdict  ${diffstat:-no changes}"
-    [[ "$verdict" == "complete" || "$verdict" == "dry-run" ]]
+    [[ "$verdict" == "complete" ]]
 }
 
 write_result() {

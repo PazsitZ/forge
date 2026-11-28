@@ -91,7 +91,11 @@ version rather than guessing, and a run whose trail cannot be written still runs
 
 ## Where to look for a decision
 
-- Why routing left the LLM — [`docs/changelog/20260723-script-driven-orchestrator.md`](../changelog/20260723-script-driven-orchestrator.md)
-- Driver v2 phases, design and test plan — [`docs/todo/`](../todo/)
+Only shipped documents are linked here. The phase plans, the per-change entries and the lessons are
+the development record: useful in a working copy, not versioned (see `.gitignore`), so they are named
+rather than linked.
+
+- Why routing left the LLM — `docs/changelog/20260723-script-driven-orchestrator.md` (development record)
+- Driver v2 phases, design and test plan — `docs/todo/` (development record)
 - Field-by-field contents of a run directory — [`workflow-template.md`](../workflow-template.md)
-- Corrected behaviour rules learned from runs — [`lessons/lessons.md`](../lessons/lessons.md)
+- Corrected behaviour rules learned from runs — `docs/lessons/lessons.md` (development record)

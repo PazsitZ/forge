@@ -18,3 +18,5 @@ __pycache__/
 # pi port build output and the shadow copies `retire-project` moves aside.
 build/
 .forge-retired-*/
+
+/docs/todo/

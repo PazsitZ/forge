@@ -288,7 +288,7 @@ shell, each with a reason the model can read and route around. Install it wherev
 **One honest limit:** the driver and both executor templates are host-neutral (Claude Code and pi,
 covered by the `p5_*` checks), but the **nightly harness is Claude-only today** —
 `scripts/nightly/nightly-forge.sh` names `CLAUDE_BIN` and passes Claude's flags. Porting it is the
-`FORGE_HOST_CMD` item in [`docs/todo/forge-driver-v2-fix-options.md`](../todo/forge-driver-v2-fix-options.md.)
+`FORGE_HOST_CMD` item in the planning inbox (`docs/todo/forge-driver-v2-fix-options.md`, development record, not versioned)
 
 ---
 

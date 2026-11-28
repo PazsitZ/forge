@@ -331,16 +331,26 @@ function p5_tracked_hygiene() {
     if (run.runDir) fs.rmSync(run.runDir, { recursive: true, force: true });
   }
 
-  for (const needed of ['docs/lessons/lessons.md', 'docs/pi-agentic-pipeline-guide.md', 'docs/workflow-template.md', 'assets/pipeline.py']) {
+  for (const needed of ['docs/pi-agentic-pipeline-guide.md', 'docs/workflow-template.md', 'assets/pipeline.py']) {
     assert.ok(tracked().includes(needed), `${needed} must be tracked`);
   }
 
-  // An index that misses a lesson is a lesson nobody reads.
+  // The release stance: what a reader follows is versioned, what developing the forge generates is
+  // not. Run directories, nightly logs, per-change entries, lessons and the planning inbox stay on
+  // disk and out of git, so the guard checks the stance instead of checking that they shipped.
+  for (const dev of ['docs/todo', 'docs/changelog', 'docs/changes', 'docs/lessons', 'docs/workflow', 'docs/nightly']) {
+    const ignored = spawnSync('git', ['check-ignore', '-q', `${dev}/sample.md`], { cwd: REPO, encoding: 'utf8' });
+    assert.equal(ignored.status, 0, `${dev}/ must be ignored: developing the forge is not documentation`);
+  }
+
+  // An index that misses a lesson is a lesson nobody reads. Measured on disk now that lessons are
+  // not tracked: the rule protects the reader of the index, not the git object store.
   const index = read('docs/lessons/lessons.md');
-  const lessons = tracked().filter((file) => file.startsWith('docs/lessons/') && file !== 'docs/lessons/lessons.md');
-  assert.ok(lessons.length > 0, 'no lessons are tracked');
+  const lessonsDir = path.join(REPO, 'docs', 'lessons');
+  const lessons = fs.readdirSync(lessonsDir).filter((f) => f.endsWith('.md') && f !== 'lessons.md');
+  assert.ok(lessons.length > 0, 'no lessons exist on disk');
   for (const lesson of lessons) {
-    assert.ok(index.includes(path.basename(lesson)), `${lesson} is not indexed in docs/lessons/lessons.md`);
+    assert.ok(index.includes(lesson), `docs/lessons/${lesson} is not indexed in docs/lessons/lessons.md`);
   }
 }
 

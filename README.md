@@ -291,6 +291,8 @@ README describes it.
   Protocol](https://dev.pazsitz.hu/building-an-agentic-dev-pipeline-from-ad-hoc-prompting-to-a-repeatable-protocol/)
   — how the pipeline evolved and why.
 - [`bootstrap.md`](bootstrap.md) — setup, placeholder by placeholder.
+- [`scripts/pi-port/README.md`](scripts/pi-port/README.md) — generate and keep in sync a pi
+  installation from this tree (`build` / `check` / `install` / `install-project`).
 - [`agents/`](agents/) — each stage's contract is the agent file itself.
 - [`CHANGELOG.md`](CHANGELOG.md) — what changed and why.
 

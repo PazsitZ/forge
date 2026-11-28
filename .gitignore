@@ -5,3 +5,7 @@
 /docs/workflow/
 __pycache__/
 assets/pipeline.py
+
+# pi port build output and the shadow copies `retire-project` moves aside.
+build/
+.forge-retired-*/

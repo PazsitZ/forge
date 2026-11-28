@@ -316,8 +316,9 @@ function p5_diagram_matches_contract() {
 
 /**
  * "We keep the documents" has to mean the machine cannot make a mess of them. An ideal run is
- * started inside this repository, and afterwards git must see nothing new under docs/ — the run
- * directory is machine output and ignored, while lessons, guides and changelogs are tracked.
+ * started inside this repository, and afterwards git must see nothing new under docs/. What ships
+ * is the material a reader follows — guides, the workflow template, `assets/`; everything a run or a
+ * development cycle generates is ignored by stance, not by accident.
  */
 function p5_tracked_hygiene() {
   const before = spawnSync('git', ['status', '--porcelain', 'docs/'], { cwd: REPO, encoding: 'utf8' }).stdout;
@@ -345,10 +346,17 @@ function p5_tracked_hygiene() {
 
   // An index that misses a lesson is a lesson nobody reads. Measured on disk now that lessons are
   // not tracked: the rule protects the reader of the index, not the git object store.
-  const index = read('docs/lessons/lessons.md');
   const lessonsDir = path.join(REPO, 'docs', 'lessons');
+  const indexFile = path.join(lessonsDir, 'lessons.md');
+  if (!fs.existsSync(indexFile)) {
+    assert.ok(!fs.existsSync(lessonsDir) || fs.readdirSync(lessonsDir).length === 0,
+      'lessons exist but the index that lists them does not');
+    return;
+  }
+  const index = read('docs/lessons/lessons.md');
   const lessons = fs.readdirSync(lessonsDir).filter((f) => f.endsWith('.md') && f !== 'lessons.md');
-  assert.ok(lessons.length > 0, 'no lessons exist on disk');
+  // Not `lessons.length > 0`: the record is not versioned, so a fresh clone legitimately has none.
+  // The invariant is about the store a developer accumulates, not about the checkout.
   for (const lesson of lessons) {
     assert.ok(index.includes(lesson), `docs/lessons/${lesson} is not indexed in docs/lessons/lessons.md`);
   }

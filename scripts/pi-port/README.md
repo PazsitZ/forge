@@ -59,3 +59,27 @@ entry with that id exists in `models.json`.
 
 These files are ported through the same rules, so write them generically (`model: sonnet`,
 `{workflow-dir}`, no host-specific tool names).
+
+## Status on the script-driver rewrite (v2)
+
+`sync.py build` ports **master's** pipeline, where `commands/forge.md` is a long prompt the host
+follows stage by stage. On the v2 branch the same file is a thin loader: the orchestrator is
+`scripts/forge-driver.mjs`, and the host does nothing but execute the action JSON it is handed.
+
+So the build does not run against v2, and says so rather than writing half a file:
+
+```console
+$ python3 scripts/pi-port/sync.py build
+anchor not found for insertion: 'most recently completed stage.'
+```
+
+The anchors are prose from master's prompt and v2's loader does not contain them. Re-anchoring
+would mean porting instructions that no longer exist. What v2 needs instead is a port of the
+executor contract — one prompt meaning "run `scripts/forge-driver.mjs next`, then do what the
+action says" — which v2 already carries by hand in `scripts/prompts/executors/pi.md`.
+
+Leave this directory pointed at master. Porting it is its own task: anchor on the executor prompt
+instead of patching anchors one by one, and re-check that pi's lowercase tool names (`read`,
+`bash`, `subagent`) still match what v2's agent specs declare — v1 specs named Claude's
+`Read`, `Bash` and `Task`, and a generated agent with the wrong tool names fails at dispatch,
+not at build.

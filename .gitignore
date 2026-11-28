@@ -15,10 +15,17 @@ __pycache__/
 # out of git. What *is* versioned is the README-like material — the root README, `docs/` guides,
 # `docs/unreleased/`, and the shipped examples under `examples/`.
 /docs/workflow/
-/docs/nightly/
 /docs/changes/
 /docs/changelog/
 /docs/lessons/
+
+# The nightly queue is runtime state — pending files, done/failed copies, morning reports — so most
+# of it stays out. The two files that are documentation rather than state stay versioned, because
+# without them a fresh clone has no queue directory, and the preflight rightly refuses to run in a
+# repo that is not set up for nightlies.
+/docs/nightly/*
+!/docs/nightly/README.md
+!/docs/nightly/_TEMPLATE.md
 
 # pi port build output and the shadow copies `retire-project` moves aside.
 build/

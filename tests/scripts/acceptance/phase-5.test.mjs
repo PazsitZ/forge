@@ -333,7 +333,13 @@ function p5_tracked_hygiene() {
     if (run.runDir) fs.rmSync(run.runDir, { recursive: true, force: true });
   }
 
-  for (const needed of ['docs/pi-agentic-pipeline-guide.md', 'docs/workflow-template.md', 'assets/pipeline.py']) {
+  // The nightly queue's README and template are documentation a reader follows, not queue state,
+  // and the harness needs them: preflight refuses to run where `docs/nightly/` does not exist, so
+  // a fresh clone that ignored the whole directory could not run a nightly at all.
+  for (const needed of [
+    'docs/pi-agentic-pipeline-guide.md', 'docs/workflow-template.md', 'assets/pipeline.py',
+    'docs/nightly/README.md', 'docs/nightly/_TEMPLATE.md',
+  ]) {
     assert.ok(tracked().includes(needed), `${needed} must be tracked`);
   }
 

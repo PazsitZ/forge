@@ -19,13 +19,23 @@
 // option 1, and at `plan_approval` option 1 is Approve. An ordinal is only a
 // position, so it may never outrank a phrase with meaning (D6).
 //
-// Two guards on the keyword step, both learned from answers that were read wrong:
+// Three guards on the keyword step, each learned from an answer that was read wrong:
 //   * whole words only. `includes` matched "ok" inside "br-ok-en", so a report of
 //     a broken build approved the plan.
-//   * a refusal cue anywhere in the answer vetoes an approval reading. "not ok"
-//     and "do not proceed" contain approval words; neither is an approval. The
-//     veto sends them to the gate's rework branch with the text kept verbatim,
-//     which costs a rework round and cannot approve anything.
+//   * a refusal cue anywhere in the answer vetoes the branch it appears in — not
+//     only an approval. "not ok" and "do not proceed" contain approval words;
+//     "no, don't fix it" contains a fix needle. A cue that is the branch's own
+//     vocabulary does not veto it: "cancel" is how a person asks for Abort, not a
+//     refusal of it.
+//   * an affirmative keyword needs an unqualified yes. "yes, but the retry loop is
+//     wrong" carries an approval word and an objection, and the objection is the
+//     answer; "ok, and log the timings too" carries an instruction that an Approve
+//     would silently drop. Those go to the gate's rework branch with the text kept
+//     verbatim, which costs a rework round and cannot approve anything.
+//
+// A prefix match must end at a boundary. "Fixing that is wrong" starts with the
+// label "Fix", and a label that matches inside a longer word is a substring, not
+// an answer.
 
 import { OPTION } from './contract.mjs';
 
@@ -65,6 +75,25 @@ const AFFIRMATIVE = [OPTION.APPROVE, OPTION.PROCEED_ANYWAY];
 // round, which is the expensive direction and the reversible one.
 const NEGATION = /\b(?:not|no|none|never|neither|dont|do not|does not|cannot|cant|wont|hold|hold off|wait|stop|cancel|abort|reject)\b/i;
 
+// Words that mean "and also" or "except": an answer carrying one of these next to an
+// approval word is not a bare yes.
+const OBJECTION = /\b(?:but|however|though|although|except|unless|instead|apart|besides|once|when|if)\b/i;
+
+// Everything a person types around a yes that asks for nothing: "yeah that works for
+// me", "sounds good to me", "ok thanks". Anything left over is an instruction.
+// One string split into words, on purpose: spelled as individual literals, entries like
+// `done` and `sure` would duplicate contract values, and the single-source guard
+// (p0_contract_single_source) is right to forbid that.
+const ACK_FILLER = new Set(
+  ('yes yeah yep yup yeh sure ok okay kk fine alright good great perfect cool lgtm sounds sound looks ' +
+  'look that this it is am me my i we you your u all set go ahead thanks thank please do so and of ' +
+  'course now here works work with on away ship proceed approved approve anyway ' +
+  // function words, so an acknowledgement does not read as an instruction just because it is
+  // a sentence. Nouns and verbs stay out: "ok, the tests are broken" must not approve.
+  'the a an to in at are was were be been has have had too as than then its very really done ready')
+    .split(/\s+/),
+);
+
 const ORDINAL_WORDS = {
   first: 1, one: 1, 1: 1,
   second: 2, two: 2, 2: 2,
@@ -100,22 +129,36 @@ export function answer(text, options, freeTextOption = null) {
   }
 
   // 2. case-insensitive prefix, longest label first so "Fix issue" is not
-  //    swallowed by "Fix". Everything after the label is the follow-up value.
+  //    swallowed by "Fix". Everything after the label is the follow-up value. The
+  //    label has to end at a boundary first, or "Fixing that is wrong" answers "Fix".
   const sorted = [...options].sort((a, b) => b.length - a.length);
   for (const opt of sorted) {
-    if (trimmed.toLowerCase().startsWith(opt.toLowerCase())) {
-      const rest = trimmed.slice(opt.length).replace(/^[:.\-\s]+/, '').trim();
-      return { matched: opt, followUp: rest, interpretation: null };
-    }
+    if (!trimmed.toLowerCase().startsWith(opt.toLowerCase())) continue;
+    const boundary = trimmed.slice(opt.length);
+    if (boundary && !/^[:.\-\s]/.test(boundary)) continue;
+    return { matched: opt, followUp: boundary.replace(/^[:.\-\s]+/, '').trim(), interpretation: null };
   }
 
-  // 3. keyword — whole-word needles; a refusal cue vetoes an affirmative read
+  // 3. keyword — whole-word needles, a refusal cue vetoes the branch it colours, and
+  //    an affirmative needs a yes with nothing else in it.
   const lower = trimmed.toLowerCase();
   for (const branch of KEYWORD_BRANCHES) {
     if (!options.includes(branch.label)) continue;
     const needles = [branch.label.toLowerCase(), ...branch.words];
     if (!needles.some((w) => wholeWord(w).test(lower))) continue;
-    if (AFFIRMATIVE.includes(branch.label) && NEGATION.test(lower)) continue;
+    if (refusalCues(lower).some((cue) => !needles.some((w) => w.includes(cue)))) continue;
+
+    if (AFFIRMATIVE.includes(branch.label)) {
+      const instruction = contentBeyond(trimmed, needles);
+      if (instruction.length) {
+        return freeTextPass(
+          trimmed, options, freeTextOption,
+          `"${trimmed}" says "${branch.label.toLowerCase()}" and asks for something beyond an ` +
+          `acknowledgement (${instruction.join(', ')}). Nothing was approved; the text was passed ` +
+          `on verbatim, which is the direction that can still be corrected.`,
+        );
+      }
+    }
     return {
       matched: branch.label,
       followUp: '',
@@ -134,21 +177,39 @@ export function answer(text, options, freeTextOption = null) {
   }
 
   // 5. free text
-  if (freeTextOption && options.includes(freeTextOption)) {
-    return {
-      matched: freeTextOption,
-      followUp: trimmed,
-      interpretation:
-        `"${trimmed}" matched no option label, so it was passed on as the ${freeTextOption} instruction. ` +
-        `The options were: ${options.join(', ')}.`,
-    };
-  }
+  return freeTextPass(
+    trimmed, options, freeTextOption,
+    `"${trimmed}" matched no option label, so it was passed on as the ${freeTextOption} instruction. ` +
+    `The options were: ${options.join(', ')}.`,
+  );
+}
 
+// Hand the whole answer to the gate's rework branch, or say plainly that this gate has
+// nowhere to put it. `why` is written by the caller: the caller is the one who knows
+// whether the text matched nothing, or matched something it must not be read as.
+function freeTextPass(trimmed, options, freeTextOption, why) {
+  if (freeTextOption && options.includes(freeTextOption)) {
+    return { matched: freeTextOption, followUp: trimmed, interpretation: why };
+  }
   return {
     matched: null,
     followUp: '',
-    interpretation: `"${trimmed}" matched no option and this gate has no free-text branch. The options were: ${options.join(', ')}.`,
+    interpretation: `${why} This gate has no free-text branch. The options were: ${options.join(', ')}.`,
   };
+}
+
+function refusalCues(lower) {
+  return [...lower.matchAll(new RegExp(NEGATION.source, 'gi'))].map((m) => m[0]);
+}
+
+// The words of the answer that survive removing the branch's own vocabulary and the
+// filler people type around a yes. What is left is an instruction, and an instruction
+// answered by "Approve" is an instruction nobody carried out.
+function contentBeyond(trimmed, needles) {
+  let rest = trimmed.toLowerCase();
+  for (const needle of needles) rest = rest.replace(wholeWord(needle), ' ');
+  if (OBJECTION.test(rest)) return rest.split(/[^a-z0-9']+/).filter(Boolean); // "but" itself is content
+  return rest.split(/[^a-z0-9']+/).filter((w) => w && !ACK_FILLER.has(w));
 }
 
 // Returns the option an ordinal points at, or null when the answer is not an

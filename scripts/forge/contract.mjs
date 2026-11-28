@@ -206,7 +206,9 @@ export const REWORK_CAP = 3;
 // docs-updates with docs-writer), and only files that exist are listed.
 // R-P3-7: the vocabulary of the `status` report, kept here so a host or a report
 // can name these states without copying strings out of run.mjs.
-export const RUN_STATUS = { RUNNING: 'running', DONE: 'done', NO_STATE: 'no_state' };
+// `aborted` is its own status, not `done`: a run a person ended and a run that produced
+// its summary answer different questions (F-8).
+export const RUN_STATUS = { RUNNING: 'running', DONE: 'done', ABORTED: 'aborted', NO_STATE: 'no_state' };
 
 // `awaiting` in state is written for the machine; these are the words a human
 // reads. The `null` key covers a finished run, which awaits nothing.

@@ -629,6 +629,34 @@ function recordCapOverride(state, kind, cause) {
   trace({ route: `${kind}:${cause}` });
 }
 
+/**
+ * F-8: end the run and leave the state file saying so.
+ *
+ * Until an abort wrote a marker, an ended run kept `completed: false` and its open gate, so
+ * `status` reported "running" for a run a person had closed, and the only place the truth
+ * lived was the last line of events.jsonl — a file `status` reads as decoration. The gate is
+ * cleared with the reason recorded, because "aborted" next to a pending gate asks the reader
+ * to answer a question that no longer exists.
+ *
+ * An auto policy abstaining is NOT this: that parks a run with its gate open so a person can
+ * answer it later (F-10 covers how that is recorded).
+ */
+export function terminalAbort(state, reason) {
+  state.aborted = true;
+  state.abort_reason = reason;
+  state.awaiting = null;
+  state.gate = null;
+  return { action: ACTIONS.ABORT, reason };
+}
+
+/** What a run with nothing owed answers with: its summary, or the abort that ended it. */
+export function terminalAction(state) {
+  if (state.aborted) {
+    return { action: ACTIONS.ABORT, reason: `already aborted: ${state.abort_reason || 'no reason recorded'}` };
+  }
+  return doneAction(state);
+}
+
 // Gate DATA lives in contract.mjs; what stays here is the routing each option
 // produces. The cap handler is the one gate every budget exhausted route reaches,
 // so the third round of any loop reaches the user instead of looping forever.
@@ -645,7 +673,7 @@ export const GATE_HANDLERS = {
         return invokeAgent(state, STAGES.PLANNER, TEMPLATES.PLANNER_REVISE, { correction });
       });
     }
-    return { action: ACTIONS.ABORT, reason: 'pipeline aborted at plan approval.' };
+    return terminalAbort(state, 'pipeline aborted at plan approval.');
   },
   /**
    * R-P3-3: the one cap gate. `Retry` refunds that cause and performs the send-back
@@ -671,10 +699,7 @@ export const GATE_HANDLERS = {
       if (!advance) return invokeAgent(state, STAGES.DOCS_WRITER, TEMPLATES.DOCS_WRITER, {});
       return invokeAgent(state, advance.stage, advance.template, {});
     }
-    return {
-      action: ACTIONS.ABORT,
-      reason: `pipeline aborted: ${cause || 'this'} reached its rework limit of ${REWORK_CAP}.`,
-    };
+    return terminalAbort(state, `pipeline aborted: ${cause || 'this'} reached its rework limit of ${REWORK_CAP}.`);
   },
   [GATE_ID.coder_unsure](state, option, followUp) {
     if (option === OPTION.GO_BACK_TO_PLANNER) {
@@ -708,7 +733,7 @@ export const GATE_HANDLERS = {
         invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_USER, { instruction }),
       );
     }
-    return { action: ACTIONS.ABORT, reason: 'pipeline aborted at review approval.' };
+    return terminalAbort(state, 'pipeline aborted at review approval.');
   },
   [GATE_ID.agent_output_invalid](state, option) {
     const stage = state.current_stage;
@@ -727,7 +752,7 @@ export const GATE_HANDLERS = {
       const best = { status: STATUS.DONE, certainty: CERTAINTY.SURE, ...(state.last_payload || read.payload || {}) };
       return routeAfterStage(state, stage, best);
     }
-    return { action: ACTIONS.ABORT, reason: `pipeline aborted: ${stage} handoff stayed invalid after ${RETRY_CAP} attempts.` };
+    return terminalAbort(state, `pipeline aborted: ${stage} handoff stayed invalid after ${RETRY_CAP} attempts.`);
   },
   /**
    * R-P2-5, the fourth gap. `Apply` re-invokes docs-writer with the pending list
@@ -746,7 +771,7 @@ export const GATE_HANDLERS = {
       state.pending_docs = pendingDocs(state);
       return invokeAgent(state, STAGES.DOCS_WRITER, TEMPLATES.DOCS_WRITER, {});
     }
-    return { action: ACTIONS.ABORT, reason: 'pipeline aborted at the living-docs gate.' };
+    return terminalAbort(state, 'pipeline aborted at the living-docs gate.');
   },
   [GATE_ID.testwriter_unsure](state, option) {
     if (option === OPTION.PROCEED_ANYWAY) return invokeAgent(state, STAGES.DOCS_WRITER, TEMPLATES.DOCS_WRITER, {});
@@ -756,7 +781,7 @@ export const GATE_HANDLERS = {
         invokeAgent(state, STAGES.CODER, TEMPLATES.CODER_FIX_TESTBUG, { escalate_reason: reason }),
       );
     }
-    return { action: ACTIONS.ABORT, reason: 'pipeline aborted at test review.' };
+    return terminalAbort(state, 'pipeline aborted at test review.');
   },
 };
 

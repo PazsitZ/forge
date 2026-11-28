@@ -197,6 +197,10 @@ export function seedState(ts, runDir, mode, args, currentStage, expectedHandoff,
     docs_skipped: [],
     // R-P2-11: set once the run produced its `done` summary.
     completed: false,
+    // F-8: set when a person or a cap ended the run. `awaiting` goes null for both a
+    // finished run and an aborted one, so the state file alone could not tell them apart.
+    aborted: false,
+    abort_reason: null,
     // the `done` summary, kept so `status` on a finished run can point at the result
     summary: null,
     // R-P1-3: the defect block appended to this stage's next invoke.

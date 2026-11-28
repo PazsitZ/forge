@@ -56,6 +56,7 @@ import {
   acceptHandoff,
   askUser,
   doneAction,
+  terminalAction,
   invokeAgent,
   recordFindings,
   reEmitPending,
@@ -272,7 +273,10 @@ function resumeImpl(argsRaw) {
       // and no further agent work.
       // doneAction writes the summary into state, so it runs before the save —
       // otherwise a resumed completed run forgets what it finished with.
-      action = doneAction(state);
+      // F-8: the same branch must not answer `done` for an aborted run. Clearing
+      // `awaiting` is how an abort says "nothing is owed", which is also what a
+      // finished run looks like from here.
+      action = terminalAction(state);
       saveState(runDir, state);
       return action;
     } else {
@@ -380,7 +384,9 @@ function nextImpl(runDirRaw, hasAnswer, answerText) {
     if (picked.interpretation) action.interpretation = picked.interpretation;
     historyEntry = { stage: state.current_stage, result: `user:${picked.matched}`, at: nowIso() };
   } else if (state.awaiting === null) {
-    action = doneAction(state);
+    // F-8: nothing owed is not the same as finished. An aborted run answers with the
+    // abort that ended it, and the abort reason is the answer, not a summary.
+    return terminalAction(state);
   } else {
     return errorAction(`state at ${runDir} has unexpected awaiting value: ${state.awaiting}`);
   }
@@ -437,9 +443,11 @@ function statusImpl(runDirRaw) {
     };
   }
 
-  const finished = Boolean(state.completed) || state.awaiting === null;
+  const aborted = Boolean(state.aborted);
+  const finished = !aborted && (Boolean(state.completed) || state.awaiting === null);
   const report = {
-    status: finished ? RUN_STATUS.DONE : RUN_STATUS.RUNNING,
+    // F-8: a run someone ended is neither running nor done.
+    status: aborted ? RUN_STATUS.ABORTED : (finished ? RUN_STATUS.DONE : RUN_STATUS.RUNNING),
     run_dir: runDir,
     ts: state.ts ?? null,
     mode: state.mode ?? null,
@@ -460,6 +468,10 @@ function statusImpl(runDirRaw) {
   if (finished) {
     // AC-P3-8: a finished run answers with its result, not just the fact that it ended.
     report.summary = state.summary ?? null;
+  }
+  if (aborted) {
+    // What ended it, from the state file itself: the trail is decoration here, not proof.
+    report.abort_reason = state.abort_reason ?? null;
   }
   if (events.events.length) report.last_event = events.events.at(-1);
   if (events.malformed) report.events_malformed = events.malformed;
@@ -507,7 +519,7 @@ function lastDefect(state) {
 }
 
 function nextCommand(state, runDir) {
-  if (state.completed || state.awaiting === null) return null;
+  if (state.completed || state.aborted || state.awaiting === null) return null;
   if (state.awaiting === AWAITING.USER_RESPONSE) {
     const options = GATES[state.gate]?.options?.join(' | ') || 'the listed option';
     return `printf '%s' "<${options}>" | ${CLI_COMMAND} next --run "${runDir}"`;

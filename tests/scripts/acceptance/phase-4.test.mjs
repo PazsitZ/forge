@@ -28,6 +28,7 @@ import {
   POLICY,
   POLICIES,
   RUN_FILES,
+  RUN_STATUS,
   STAGES,
 } from '../../../scripts/forge/contract.mjs';
 import { resolveConfig, ConfigError } from '../../../scripts/forge/config.mjs';
@@ -387,6 +388,13 @@ function p4_auto_no_guessing() {
     ],
     { policy: POLICY.HUMAN },
   );
+  // F-8, the other half: an abstention parks, it does not end. A policy that gave up at three
+  // in the morning must leave a gate a person can answer over coffee; marking that terminal
+  // would throw away the run the abstention was meant to hand over.
+  const parked = drive('status', { run: unsure.runDir, cwd: unsure.cwd }).json;
+  assert.equal(parked.status, RUN_STATUS.RUNNING, 'a parked run is still a run a person can continue');
+  assert.equal(parked.gate?.name, GATE_ID.coder_unsure, 'with its gate still standing');
+
   const shown = humanRun.steps.map((s) => s.action).find((a) => a.gate === GATE_ID.coder_unsure);
   assert.ok(shown, 'a human run must reach the coder_unsure gate');
   assert.equal(shown.auto?.abstained, true, 'the preview must say auto abstained');

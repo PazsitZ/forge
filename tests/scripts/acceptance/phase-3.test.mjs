@@ -20,6 +20,7 @@ import {
   FINDINGS_HEADING,
   GATES,
   GATE_ID,
+  OPTION,
   REWORK_CAUSES,
   REWORK_CAUSE,
   REWORK_CAUSE_IDS,
@@ -700,6 +701,39 @@ function p3_events_append_only() {
   assert.equal(host.eventsRaw(), after, 'status changed the trail');
 }
 
+/**
+ * [F-8] An abort ends the run in the state file, not only in the trail.
+ *
+ * An aborted run kept `completed: false` and its open gate, so `status` answered "running"
+ * for a run a person had closed, `next` re-emitted a question nobody will answer, and the
+ * only record of the ending was one line of events.jsonl — a file `status` treats as
+ * decoration. The nightly reader and the person resuming both read the state file.
+ */
+function p3_abort_is_terminal() {
+  const host = new Host();
+  host.handoff('planner', { status: 'done', certainty: 'sure' });
+  const aborted = host.next(OPTION.ABORT);
+  assert.equal(aborted.action, ACTIONS.ABORT, 'the gate must be able to end the run');
+
+  const st = readState(host.runDir);
+  assert.equal(st.aborted, true, 'the state file must say the run was aborted');
+  assert.match(String(st.abort_reason), /plan approval/);
+  assert.equal(st.gate, null, 'an aborted run must not leave a question open');
+
+  const report = host.status().json;
+  assert.equal(report.status, RUN_STATUS.ABORTED, `status must read aborted, got ${report.status}`);
+  assert.match(String(report.abort_reason), /plan approval/, 'and say what ended it');
+  assert.equal(report.gate, null, 'no pending gate in the report');
+  assert.equal(report.next_command, null, 'and offer nothing further to run');
+
+  // Asking again must neither resurrect the run nor claim it finished.
+  const again = host.next();
+  assert.equal(again.action, ACTIONS.ABORT);
+  assert.notEqual(again.action, ACTIONS.DONE, 'an aborted run is not a completed run');
+  assert.match(String(again.reason), /already aborted/);
+  assert.equal(readState(host.runDir).aborted, true, 'the marker survives being read');
+}
+
 // ---- registration ----------------------------------------------------------
 
 const LANDED = {
@@ -714,6 +748,7 @@ const LANDED = {
   p3_v1_refused: ['AC-P3-9', p3_v1_refused],
   p3_resume_cap_gate_parity: ['AC-P3-10', p3_resume_cap_gate_parity],
   p3_events_append_only: ['AC-P3-11', p3_events_append_only],
+  p3_abort_is_terminal: ['F-8', p3_abort_is_terminal],
 };
 
 for (const [name, [ac, fn]] of Object.entries(LANDED)) {

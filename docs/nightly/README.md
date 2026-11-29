@@ -108,6 +108,31 @@ envelopes and checked between stories. The key lives at `~/.config/forge/anthrop
 `NIGHTLY_BASE` chooses the commit a story branch starts from (`master`), so a branch can prove its
 own orchestrator before merge.
 
+A base is a staging branch, not a branch you edit. `forge-v2/nightly-pi` is the base for unattended
+pi runs of the v2 driver, cut from `forge-v2/p5-hosts-hygiene` at `807c2db` (suite 187/187) on
+2026-11-28:
+
+```
+p5-hosts-hygiene ---A---B---C          develop here
+                  \       \
+nightly-pi  ---------M-------          merge dev in when nights should pick the work up
+nightly/<story>          \-- s1         cut by the harness; review, then merge or drop
+```
+
+```bash
+NIGHTLY_BASE=forge-v2/nightly-pi FORGE_HOST=pi scripts/nightly/nightly-forge.sh --check-host
+NIGHTLY_BASE=forge-v2/nightly-pi FORGE_HOST=pi scripts/nightly/nightly-forge.sh
+```
+
+Two rules come with it. **Merge, never fast-forward or reset**: a story's diff is taken against the
+base commit that existed at 02:00, so moving the base backwards makes that diff unreproducible — and
+`NIGHTLY_BASE_SHA`, pinned at preflight, is the only thing keeping a long night honest about what the
+story actually changed. **Do not develop on it.** The worktree is cut from the base *commit*, so an
+uncommitted edit in that checkout is invisible to the night — you watch pi run code you already
+changed and read it as your change — and a half-finished commit puts six hours of unattended work
+behind it. Land work on the development branch, get it green, then merge it across when you want the
+nights to carry it.
+
 ## How it works
 
 Each story gets its own git worktree under `WORKTREE_BASE` (default: `.raz-nightly`

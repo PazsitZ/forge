@@ -721,6 +721,51 @@ function p4_single_machine_property() {
   assert.equal(auto.steps.at(-1).action.action, ACTIONS.DONE);
 }
 
+// [F-23] Night 3's summary made "the repo is now internally inconsistent" the thing to look at
+// first, because it was handed `docs_pending: [6 files]` with no reason attached. The reason was in
+// the trail — the `Why` column just never read it — and the summariser was told to name the most
+// likely cause of anything odd. So: put the policy's own words in the table, put the gate decisions
+// in the digest, and tell the summariser which oddities are the design working.
+function p4_report_explains_an_auto_skip() {
+  const run = runScenario(AUTO_DOCS, { policy: POLICY.AUTO });
+  assert.equal(run.error, null, `run failed: ${run.error}`);
+
+  // Two calls, so a missing summary_prompt() does not hide the table failure behind a traceback.
+  const load = `
+import importlib.util, json
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("report", ${JSON.stringify(path.join(REPO, 'scripts', 'nightly', 'report.py'))})
+report = importlib.util.module_from_spec(spec); spec.loader.exec_module(report)
+result = report.collect({"id": "S1", "title": "auto docs run", "branch": "nightly/S1",
+                         "verdict": "complete",
+                         "run_dir": ${JSON.stringify(path.relative(runProjectRoot(run.runDir), run.runDir))}},
+                        Path(${JSON.stringify(runProjectRoot(run.runDir))}))
+`;
+  const py = (body) => {
+    const done = spawnSync('python3', ['-c', load + body], { encoding: 'utf8' });
+    assert.equal(done.status, 0, `report.py failed: ${done.stderr}${done.stdout}`);
+    return done.stdout;
+  };
+
+  const section = JSON.parse(py('print(json.dumps(report.story_section(result, None, "2026-01-01")))')).join('\n');
+
+  // The human table first: a decided gate must show why it was decided.
+  const row = section.split('\n').find((line) => line.includes('| docs_sync |'));
+  assert.ok(row, `the docs_sync decision belongs in the gate table:\n${section}`);
+  assert.match(row, /living docs to the user/,
+    `the Why column must carry the policy's own words, not an em dash: ${row}`);
+  assert.match(row, /docs\/design\.md/, 'and name the document it is handing over');
+
+  // Then the brief the summariser is actually sent.
+  const prompt = py('print(report.summary_prompt([result]))');
+  assert.match(prompt, /"gates"/, 'the summariser must see the gate decisions');
+  assert.match(prompt, /living docs to the user/, 'and the policy reason behind each one');
+  assert.match(prompt, /by design/, 'with the note that an auto Skip is the design working');
+  assert.match(prompt, /follow-up work, never as a defect/, 'and where a pending list belongs');
+  assert.ok(prompt.indexOf('How to read the record') < prompt.indexOf('```json'),
+    'the notes must precede the record they explain');
+}
+
 /** A run directory is always <project>/docs/workflow/run-<ts>; report.py wants the project. */
 function runProjectRoot(runDir) {
   return path.resolve(path.dirname(runDir), '..', '..');
@@ -789,6 +834,7 @@ const LANDED = {
   p4_nightly_argv_contract: ['AC-P4-10', p4_nightly_argv_contract],
   p4_tool_guard: ['AC-P4-11', p4_tool_guard],
   p4_single_machine_property: ['AC-P4-12', p4_single_machine_property],
+  p4_report_explains_an_auto_skip: ['F-23', p4_report_explains_an_auto_skip],
 };
 
 for (const [name, [ac, fn]] of Object.entries(LANDED)) {

@@ -117,7 +117,12 @@ def gate_rows(events: list[dict]) -> list[dict]:
                 if e.get("abstained")
                 else "auto" if policy.startswith("auto") else ("human" if e.get("answer") else "—")
             ),
-            "reason": (policy.split(":", 1)[1] if ":" in policy else ""),
+            # The policy's own words, from the trail. This column used to read a `policy` string of
+            # the shape "auto:reason", which nothing emits — the reason lives in `interpretation` —
+            # so every decided gate rendered as "—" and the morning reader, human or summariser, saw
+            # `Skip` with no explanation attached (F-23).
+            "reason": (e.get("interpretation")
+                       or (policy.split(":", 1)[1] if ":" in policy else "")),
             "override": bool(e.get("override")),
             "rework": e.get("rework") or "",
         })
@@ -385,10 +390,15 @@ def host_summary_text(host: str, done) -> str:
     return done.stdout.strip()
 
 
-def executive_summary(stories: list[dict], repo: Path, host: str, host_bin: str,
-                     host_model: str = "", budget_usd: str = "") -> str:
-    """One extra headless call for triage prose. Never blocks the report."""
-    digest = json.dumps([
+def summary_digest(stories: list[dict]) -> str:
+    """The machine record, as the summariser receives it.
+
+    Gate decisions belong here. Without them the model sees `docs_pending: [6 files]` and no reason,
+    and fills the gap itself: on the 2026-11-28 night it wrote that the repo "is now internally
+    inconsistent" and made that "the thing to look at first", when the pending list was the `auto`
+    policy handing living docs over exactly as designed (F-23).
+    """
+    return json.dumps([
         {
             "id": s["id"], "title": s["title"], "verdict": s["verdict"],
             "reason": s.get("reason", ""), "stages": s["stages"],
@@ -396,12 +406,32 @@ def executive_summary(stories: list[dict], repo: Path, host: str, host_bin: str,
             "commits": s.get("commits", []),
             "blocking": s["blocking"], "defects": s["defects"],
             "overrides": s["overrides"], "policy": s.get("policy", ""),
+            "gates": [{"gate": g["gate"], "answer": g["answer"], "by": g["by"],
+                       "reason": g["reason"]} for g in s["gates"]],
             "docs_pending": s["docs_pending"], "docs_skipped": s["docs_skipped"],
         }
         for s in stories
     ], indent=1)
 
-    prompt = (
+
+# Sent with the digest. The summariser is asked for the most likely cause of anything odd, so it
+# needs to know which oddities are the design working.
+READING_NOTES = (
+    "How to read the record:\n"
+    "- `gates[].by` says who decided. Under the `auto` policy nobody was asked: an answer is a rule, "
+    "and `gates[].reason` quotes that rule's own words.\n"
+    "- `docs_sync` answered `Skip` under `auto` is by design. An unattended run neither stops for a "
+    "person nor rewrites living docs, so `docs_pending` is the expected hand-off to you. List it as "
+    "follow-up work, never as a defect or an inconsistency.\n"
+    "- `diffstat` is the whole change. Nothing outside it was touched, so a run cannot have left the "
+    "rest of the repo inconsistent.\n"
+    "- `cost_usd: null` means the host reports no cost (pi does this), not that the run was free.\n\n"
+)
+
+
+def summary_prompt(stories: list[dict]) -> str:
+    """The triage brief: instructions, reading notes, then the record."""
+    return (
         "You are writing the opening of a nightly automation report for the "
         "engineer who will review these branches this morning. Below is the "
         "machine-generated record of an unattended run.\n\n"
@@ -411,8 +441,15 @@ def executive_summary(stories: list[dict], repo: Path, host: str, host_bin: str,
         "or a preamble. Do not repeat the numbers verbatim — the tables below "
         "already carry them. If a story failed, say what the most likely cause "
         "is based on the record. If nothing needs attention, say so briefly.\n\n"
-        f"```json\n{digest}\n```"
+        + READING_NOTES
+        + f"```json\n{summary_digest(stories)}\n```"
     )
+
+
+def executive_summary(stories: list[dict], repo: Path, host: str, host_bin: str,
+                     host_model: str = "", budget_usd: str = "") -> str:
+    """One extra headless call for triage prose. Never blocks the report."""
+    prompt = summary_prompt(stories)
 
     try:
         done = subprocess.run(

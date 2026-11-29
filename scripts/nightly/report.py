@@ -200,6 +200,10 @@ def collect(result: dict, repo: Path) -> dict:
 # ------------------------------------------------------------------- render --
 
 def diff_page(story: dict, results_dir: Path, out_dir: Path) -> str | None:
+    # F-22: the diff beside this header is produced from the pinned nightly base, which is rarely
+    # `master`. Naming the wrong ref here hands the reviewer a command that bills base history to the
+    # story, which is the confusion the diff was supposed to remove.
+    base = story.get("base") or "master"
     src = results_dir / f"{story['id']}.diff"
     if not src.is_file() or src.stat().st_size == 0:
         return None
@@ -212,14 +216,14 @@ def diff_page(story: dict, results_dir: Path, out_dir: Path) -> str | None:
     parts = [
         f"# {story['id']} — full diff",
         "",
-        f"Branch `{story['branch']}` against `master`. "
+        f"Branch `{story['branch']}` against `{base}`. "
         f"{story.get('diffstat') or 'no changes'}.",
         "",
     ]
     if truncated:
         parts += [
             f"> Truncated to the first {MAX_DIFF_LINES} of {len(lines)} lines. "
-            f"Full diff: `git diff master...{story['branch']}`.",
+            f"Full diff: `git diff {base}...{story['branch']}`.",
             "",
         ]
     parts += ["```diff", *shown, "```", ""]
@@ -435,6 +439,8 @@ def main() -> int:
                     help="path to the host CLI (default: the host's own name)")
     ap.add_argument("--host-model", default="", help="model pattern, for hosts that take one")
     ap.add_argument("--host-budget", default="", help="dollar cap for the summary call, metered hosts")
+    ap.add_argument("--base", default="master",
+                    help="the ref stories were branched from; per-record `base` wins where present")
     # Superseded by --host-bin, kept so an older wrapper or timer unit still resolves.
     ap.add_argument("--claude-bin", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--no-summary", action="store_true",
@@ -456,7 +462,11 @@ def main() -> int:
         if path.name.endswith(".claude.json"):
             continue
         try:
-            stories.append(collect(json.loads(path.read_text()), repo))
+            story = collect(json.loads(path.read_text()), repo)
+            # Records written before F-22 carry no base, and reading an old results directory has to
+            # keep working; those were branched from master, which is the default either way.
+            story.setdefault("base", args.base)
+            stories.append(story)
         except (json.JSONDecodeError, OSError) as exc:
             print(f"report.py: skipping {path.name}: {exc}", file=sys.stderr)
 
@@ -503,7 +513,7 @@ def main() -> int:
         "---",
         "",
         "Branches are local and unpushed. Review with "
-        "`git diff master...<branch>`, merge with `git merge --no-ff <branch>`, "
+        f"`git diff {args.base}...<branch>`, merge with `git merge --no-ff <branch>`, "
         "or drop with `git branch -D <branch>`.",
         "",
     ]

@@ -782,6 +782,7 @@ const LANDED = {
   p4_nightly_loop_reaches_done: ['N-B2', p4_nightly_loop_reaches_done],
   p4_nightly_loop_never_answers_a_gate: ['N-B2', p4_nightly_loop_never_answers_a_gate],
   p4_nightly_dry_run_changes_nothing: ['F-16', p4_nightly_dry_run_changes_nothing],
+  p4_nightly_report_names_its_base: ['F-22', p4_nightly_report_names_its_base],
   p4_nightly_reports_killed_calls: ['F-19', p4_nightly_reports_killed_calls],
   p4_nightly_commits_the_storys_work: ['F-17', p4_nightly_commits_the_storys_work],
   p4_nightly_measures_against_nightly_base: ['F-18', p4_nightly_measures_against_nightly_base],
@@ -952,6 +953,11 @@ function quietHost(fixture) {
   return at;
 }
 
+function nightlyDate(fixture) {
+  const root = path.join(fixture.root, 'docs', 'nightly', 'reports', '.results');
+  return fs.readdirSync(root).sort().pop();
+}
+
 function nightlyRecord(fixture) {
   const root = path.join(fixture.root, 'docs', 'nightly', 'reports', '.results');
   for (const day of fs.readdirSync(root)) {
@@ -973,6 +979,58 @@ const gitIn = (root, ...args) => spawnSync('git', ['-C', root, ...args], { encod
 // left the report silent: on the 2026-11-28 night two 25-minute test-writer calls were killed and the
 // morning read a long story and nothing else, while the `timed-out` verdict in the case block sat
 // unreachable.
+// [F-22] The harness measures a story against the pinned `NIGHTLY_BASE`, but `report.py` named
+// `master` in the text around that diff: night 3's artifact opened "Branch `nightly/001-…` against
+// `master`" and the footer told the reviewer `git diff master...<branch>`, which on a branch nightly
+// bills every base commit to the story. A renderer needs a test that passes a non-default value.
+function p4_nightly_report_names_its_base(t) {
+  const fixture = scratchNightlyRepo(t, [
+    { action: 'invoke_agent', agent: 'coder', task_prompt: 'code it' },
+    { action: 'done' },
+  ]);
+  const base = 'feature/base-x';
+  gitIn(fixture.root, 'branch', base);
+
+  const res = runNightly({ ...fixture, env: { ...fixture.env, NIGHTLY_BASE: base } });
+  assert.equal(res.status, 0, `nightly should exit 0:\n${res.stdout}\n${res.stderr}`);
+
+  const record = nightlyRecord(fixture);
+  assert.equal(record.base, base, `the record must say what it was branched from: ${JSON.stringify(record)}`);
+
+  const day = nightlyDate(fixture);
+  const rendered = spawnSync('python3', [
+    path.join(fixture.root, 'scripts', 'nightly', 'report.py'),
+    '--date', day, '--repo', fixture.root, '--base', base, '--no-summary',
+  ], { encoding: 'utf8' });
+  assert.equal(rendered.status, 0, `report.py failed: ${rendered.stderr}${rendered.stdout}`);
+
+  const report = fs.readFileSync(path.join(fixture.root, 'docs', 'nightly', 'reports', `${day}.md`), 'utf8');
+  const page = fs.readFileSync(path.join(fixture.root, 'docs', 'nightly', 'reports', day, 'S-1.diff.md'), 'utf8');
+  assert.match(page, /against `feature\/base-x`/, `the diff page names the wrong ref:\n${page.split('\n')[2]}`);
+  assert.match(report, /git diff feature\/base-x\.\.\.<branch>/, `the review hint names the wrong ref:\n${report.split('\n').slice(-4).join('\n')}`);
+  assert.doesNotMatch(report, /git diff master\.\.\./, 'a nightly must not tell the reviewer to diff against master');
+  assert.doesNotMatch(page, /against `master`/, 'the diff page must not claim master when the base is another ref');
+
+  // The same literal hides in the truncated branch, which a small fixture diff never reaches.
+  const results = path.join(fixture.root, 'docs', 'nightly', 'reports', '.results', day);
+  const maxLines = Number(/MAX_DIFF_LINES = (\d+)/.exec(
+    fs.readFileSync(path.join(REPO, 'scripts', 'nightly', 'report.py'), 'utf8'))[1]);
+  fs.writeFileSync(path.join(results, 'L1.diff'),
+    Array.from({ length: maxLines + 50 }, (_, i) => `line ${i}`).join('\n'));
+  const truncated = spawnSync('python3', ['-c', `
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("report", ${JSON.stringify(path.join(REPO, 'scripts', 'nightly', 'report.py'))})
+report = importlib.util.module_from_spec(spec); spec.loader.exec_module(report)
+report.diff_page({"id": "L1", "branch": "nightly/L1", "base": "feature/base-x", "diffstat": " 1 file"},
+                 Path(${JSON.stringify(results)}), Path(${JSON.stringify(path.join(fixture.root, 'docs', 'nightly', 'reports', day))}))
+`], { encoding: 'utf8' });
+  assert.equal(truncated.status, 0, `diff_page failed: ${truncated.stderr}`);
+  const truncPage = fs.readFileSync(path.join(fixture.root, 'docs', 'nightly', 'reports', day, 'L1.diff.md'), 'utf8');
+  assert.match(truncPage, /git diff feature\/base-x\.\.\.nightly\/L1/,
+    `the truncation hint names the wrong ref:\n${truncPage.split('\n').slice(0, 6).join('\n')}`);
+}
+
 function p4_nightly_reports_killed_calls(t) {
   const fixture = scratchNightlyRepo(t, [
     { action: 'invoke_agent', agent: 'coder', task_prompt: 'code it' },

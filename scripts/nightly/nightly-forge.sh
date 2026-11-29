@@ -346,7 +346,7 @@ run_story() {
         log "   [dry-run] would branch $branch from $NIGHTLY_BASE into $worktree"
         log "   [dry-run] would run: node scripts/forge-driver.mjs start --args docs/nightly/.incoming/$(basename "$story_file") --policy auto"
         write_result "$story_id" "$story_title" "$branch" dry-run "not run — dry run" \
-            "$started" "$(date -Is)" 0 0 null "" ""
+            "$started" "$(date -Is)" 0 0 null "" "" "" "$NIGHTLY_BASE"
         return 0
     fi
 
@@ -354,7 +354,7 @@ run_story() {
         log "   branch $branch already exists — skipping to avoid clobbering it"
         write_result "$story_id" "$story_title" "$branch" skipped \
             "branch $branch already exists; delete or rename it to re-run" \
-            "$started" "$(date -Is)" 0 0 null "" ""
+            "$started" "$(date -Is)" 0 0 null "" "" "" "$NIGHTLY_BASE"
         return 1
     fi
 
@@ -489,7 +489,7 @@ run_story() {
 
     write_result "$story_id" "$story_title" "$branch" "$verdict" "$reason" \
         "$started" "$finished" "$(( end_epoch - start_epoch ))" "$exit_code" \
-        "$LAST_COST" "$session" "$run_dir_rel" "$diffstat" "$commits"
+        "$LAST_COST" "$session" "$run_dir_rel" "$diffstat" "$commits" "$NIGHTLY_BASE"
 
     # The story file is the queue: move it out so the next run does not retry it. Only a real run
     # gets here — a dry run returned above without touching the queue or git.
@@ -516,7 +516,9 @@ import json, sys
 results_dir = sys.argv[1]
 keys = ["id", "title", "branch", "verdict", "reason", "started", "finished",
         "duration_s", "exit_code", "cost_usd", "session_id", "run_dir",
-        "diffstat", "commits"]
+        # `base` belongs in the record (F-22): the diff next to it was measured against that ref, and
+        # a reader — or the morning report — should not have to guess which one it was that night.
+        "diffstat", "commits", "base"]
 vals = sys.argv[2:]
 rec = dict(zip(keys, vals + [""] * (len(keys) - len(vals))))
 for k in ("duration_s", "exit_code"):
@@ -722,6 +724,7 @@ if (( ! SKIP_REPORT )) && (( COUNT > 0 )); then
                  --host "$FORGE_HOST" --host-bin "${HOST_BIN[0]}")
     [[ -n "$FORGE_HOST_MODEL" ]] && REPORT_ARGS+=(--host-model "$FORGE_HOST_MODEL")
     REPORT_ARGS+=(--host-budget "$NIGHTLY_STORY_BUDGET_USD")
+    REPORT_ARGS+=(--base "$NIGHTLY_BASE")
     # A dry run has no real record to summarise, so don't spend a call on it.
     (( DRY_RUN )) && REPORT_ARGS+=(--no-summary)
     python3 "$SCRIPT_DIR/report.py" "${REPORT_ARGS[@]}" \

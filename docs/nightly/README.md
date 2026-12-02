@@ -8,11 +8,16 @@ review in the morning.
 That harness is no longer in this repository. It is
 [`PazsitZ/nightly`](https://github.com/PazsitZ/nightly), which resolves a pinned
 commit of the driver from here and owns the queue loop, the worktrees, the units,
-the run records and the report renderer. The copy still under
-[`scripts/nightly/`](../../scripts/nightly/) is the superseded original: nothing
-runs it, and it stays only while two acceptance guards here need this repo's
-`report.py` and `cost.py`. Read the commands below as the harness's, and its own
-README for how a night actually runs.
+the run records and the report renderer. What still sits under
+[`scripts/nightly/`](../../scripts/nightly/) is the superseded original, and
+nothing runs it: `nightly-forge.sh`, the two python helpers it calls
+(`story.py`, `cost.py`), and `report.py` with the `handoff_json.mjs` adapter it
+reads handoffs through. They stay only while two acceptance guards here need
+this repo's `report.py`, and the runner plus its helpers leave with that
+renderer. The installer and the systemd units are already gone — every consumer
+keeps its own copy, and the scheduled path lives in the harness repo's
+templated `nightly@.{service,timer}`. Read the commands below as the harness's,
+and its own README for how a night actually runs.
 
 ## Writing a story
 
@@ -92,8 +97,11 @@ git branch -D nightly/010-grep-tool-cache   # if you reject it
 scripts/nightly/nightly-forge.sh --dry-run                       # no $FORGE_HOST calls
 scripts/nightly/nightly-forge.sh --story docs/nightly/010-*.md   # one story
 MAX_STORIES=1 scripts/nightly/nightly-forge.sh                   # top of the queue
-systemctl --user start raz-nightly.service                       # exactly what the timer does
 ```
+
+Scheduling is not here either. The harness repo ships a templated
+`nightly@.{service,timer}` pair, one instance per project slug, and installing
+one schedules real unattended work — a human decision, never a doc step.
 
 ## Which agent CLI, and which credential
 

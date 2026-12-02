@@ -305,7 +305,7 @@ total summed from the host's own envelopes (`NIGHTLY_BUDGET_USD`, default 10, ch
 stories so the worst overrun is the one in flight). The key lives in a file outside the repo at
 `~/.config/forge/anthropic-api-key`, mode 600; the nightly exports it into the host's environment
 and never puts it in an argument, so it stays out of pipeline logs and `ps`. pi reports no cost, so
-`cost.py` answers `null` rather than `0` — a total of zero reads as "free".
+the nightly records `null` rather than `0` — a total of zero reads as "free".
 
 Two commands answer the host question before you burn a night: `nightly-forge.sh --print-host`
 prints the exact argv it would run (never the key), and `--check-host` verifies the binary, the

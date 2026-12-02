@@ -282,8 +282,15 @@ courtesy, never a replacement: the gate waits for you and your answer wins.
 
 [`hooks/tool_guard.py`](../../hooks/tool_guard.py) is the companion — a `PreToolUse` hook blocking force
 pushes, `git reset --hard`, recursive deletes, writes outside the project, and piping a URL into a
-shell, each with a reason the model can read and route around. Install it wherever
-`scripts/nightly/nightly-settings.json` says; without it, an overnight run does whatever it is asked.
+shell, each with a reason the model can read and route around. Install it where your host reads
+hooks (Claude Code: a `PreToolUse` entry in its settings file); the nightly harness renders that file
+itself, per run, with this absolute path in it, so a manual install is for interactive sessions.
+Without the hook, an overnight run does whatever it is asked.
+
+Everything below this line describes the **harness**, which is not this repository: it is
+<https://github.com/PazsitZ/nightly>, and it resolves a pinned commit of the driver from here. The
+paths below are that repository's, and the copies still under this repo's `scripts/nightly/` run
+nowhere.
 
 The harness is host-neutral too: `FORGE_HOST` picks the agent CLI the stories run on (`claude`,
 `claude-api`, `pi`), `FORGE_HOST_CMD` points it at a wrapper or a pinned binary, and
@@ -305,10 +312,13 @@ prints the exact argv it would run (never the key), and `--check-host` verifies 
 credential file and its permissions, and exits non-zero with the fix to run. `NIGHTLY_BASE` picks the commit a story branch starts from, so
 a branch can exercise its own orchestrator instead of mainline's.
 
-Two limits worth knowing before you rely on an overnight run: the tool-guard hook is a Claude
-`PreToolUse` hook, so **a pi nightly runs unguarded** (the isolated worktree is what contains it),
-and the shipped systemd unit still points at the project it was written for — edit
-`scripts/nightly/raz-nightly.service` before enabling the timer anywhere else.
+Two things worth knowing before you rely on an overnight run. The guard: this repository ships the
+rules as a Claude `PreToolUse` hook, and the harness has a front-end for the same rules on the other
+hosts; where a host has no hook mechanism at all, the run records `guard: "none"` and it takes an
+explicit operator switch to start one — a night never discovers it is unguarded at 03:30. And
+scheduling is not this repository's job: the per-project unit and timer templates live in the harness
+(`systemd/nightly@.service`), installed per project slug from there and never from a checkout of the
+driver.
 
 ---
 

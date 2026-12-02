@@ -232,10 +232,13 @@ function checkNode() {
 /**
  * The PreToolUse guard.
  *
- * This is the F16 case the verb exists for: `nightly-settings.json` named a hook file the
- * repository never contained, which the host reported as "hook not found" and the nightly
- * ran unguarded. An uninstalled guard fails silently as no guard, so it is a check with a
- * name rather than a line in a config file somebody hopes is read.
+ * This is the F16 case the verb exists for: the sample settings file the nightly harness used to
+ * ship (`scripts/nightly/nightly-settings.json`, now deleted with the harness) named a hook file the
+ * repository never contained, which the host reported as "hook not found" and the night ran
+ * unguarded. An uninstalled guard fails silently as no guard, so it is a check with a name rather
+ * than a line in a config file somebody hopes is read. Note which half the host tolerates: a missing
+ * `--settings` file is a hard error, but a settings file naming a missing hook is only a log line.
+ * That is why the harness's preflight reads the guard path back out of the settings it renders.
  */
 function checkHook() {
   const file = path.join(installRoot(), 'hooks', 'tool_guard.py');

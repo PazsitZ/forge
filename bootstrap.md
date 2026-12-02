@@ -183,7 +183,7 @@ the driver resolves its siblings at runtime, so a partial copy fails at the firs
 | `commands/` | yes | `commands/forge.md`, the `/forge` entry point. It is a thin loader: it hands the host the executor template and stays out of the run. |
 | `skills/` | yes | The skills a shipped prompt can point at, each at the exact path and case `skills/<name>/SKILL.md`: `skills/design-doc/SKILL.md`, `skills/interview-me/SKILL.md`, `skills/curate-learnings/SKILL.md`, `skills/explore-space/SKILL.md`. A host with no skill tool reads the file and follows it, so the path *is* the contract — copy the whole tree rather than the two that look important. |
 | `scripts/forge.json` | yes | Configuration: where the directories are, and how many times a stage may be sent back. See [Configuration](#configuration) below. |
-| `hooks/tool_guard.py` | only for unattended runs | The `PreToolUse` guard `scripts/nightly/nightly-settings.json` names. If nightly runs without it, nothing stops a model from deleting the tree. |
+| `hooks/tool_guard.py` | only for unattended runs | The `PreToolUse` guard the nightly harness names — it renders a settings file per run pointing at this absolute path. If nightly runs without it, nothing stops a model from deleting the tree. |
 
 **Copy step** (host-relative target chosen during bootstrap — `{driver-script}`'s directory is the
 same one):

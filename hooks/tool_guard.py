@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """PreToolUse guard for unattended forge runs.
 
-Registered by ``scripts/nightly/nightly-settings.json`` on ``PreToolUse``, this is the
-only thing standing between a model that has lost the plot and the filesystem. The
+Registered on ``PreToolUse`` by the nightly harness, which renders a settings file per run naming
+this path in absolute form, this is the only thing standing between a model that has lost the plot
+and the filesystem. The
 pipeline's other limits — rework budgets, send-back caps — stop work going in circles;
 none of them stop work going out of the building.
 

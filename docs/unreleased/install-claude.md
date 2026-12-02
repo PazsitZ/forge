@@ -113,8 +113,9 @@ into, and a committed key is a rotated key.
 
 `--max-budget-usd` goes on every session so a stuck story stops spending inside the call, and the
 nightly total is checked between stories, so the worst overrun is the story already in flight.
-Both hosts load `scripts/nightly/nightly-settings.json`, so the tool-guard hook is active on the
-metered path too: an API key is a way to authenticate, not a licence to run unguarded.
+Both hosts get the tool-guard hook from the settings file the nightly harness renders per run, so it
+is active on the metered path too: an API key is a way to authenticate, not a licence to run
+unguarded.
 
 For a timer unit, add to the service file:
 

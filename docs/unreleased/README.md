@@ -11,8 +11,10 @@ the root [README](../../README.md), and nothing here has an install path yet.
 | [`documentation-sync.md`](documentation-sync.md) | full living-doc grading and design-doc closure rules | can ship earlier — the rules also describe the released docs-writer |
 
 Branches involved: `forge-v2/p0` … `forge-v2/p5-hosts-hygiene`. Nightly and unattended runs
-(`--policy auto`, `scripts/nightly/`, `hooks/tool_guard.py`) are unreleased with the driver, and the
-nightly harness is Claude-only even there.
+(`--policy auto`, `hooks/tool_guard.py`) are unreleased with the driver. The harness that schedules
+them is its own repository, <https://github.com/PazsitZ/nightly>, which depends on this one and not
+the reverse; what is still under `scripts/nightly/` here is the superseded original, kept only while
+two acceptance guards need this repo's `report.py` and `cost.py`, and nothing runs it.
 
 **At release:** replace the root README with `README.driver.md`, move these five files up to `docs/`,
 re-point their `../../` links to `../`, and delete this index.

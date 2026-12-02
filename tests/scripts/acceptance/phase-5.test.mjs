@@ -473,42 +473,16 @@ function p5_host_checklist_matches_doctor() {
   assert.deepEqual([...reported].sort(), [...checks].sort(), 'doctor reports a different check set than the contract declares');
 }
 
-/**
- * [F-15] A metered night adds up. The nightly stops on a dollar total, and the total comes from
- * the host's own envelopes; a host that reports nothing must stay `null`, because a `0` in the
- * report reads as "free" to whoever sums a week of them.
- */
-function p5_metered_cost_summed() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-cost-'));
-  const log = (name, body) => {
-    const file = path.join(dir, name);
-    fs.writeFileSync(file, body);
-    return file;
-  };
-  const run = (file) => {
-    const res = spawnSync('python3', [path.join(REPO, 'scripts', 'nightly', 'cost.py'), file], {
-      cwd: REPO,
-      encoding: 'utf8',
-    });
-    assert.equal(res.status, 0, `cost.py should read the log: ${res.stderr}`);
-    return res.stdout.trim();
-  };
-
-  assert.equal(
-    run(log('mixed.log', [
-      '{"type":"system","subtype":"init"}',
-      '{"result":"ok","total_cost_usd":0.25}',
-      'agent prose, not json',
-      '{"result":"ok","total_cost_usd":1.5}',
-      '{"truncated and unterminated',
-    ].join('\n'))),
-    '1.7500',
-    'each session envelope counts once',
-  );
-  assert.equal(run(log('silent.log', 'no envelopes here at all\n')), 'null', 'pi reports nothing: absence, not 0');
-  assert.equal(run(log('empty.log', '')), 'null');
-  fs.rmSync(dir, { recursive: true, force: true });
-}
+// [F-15] A metered night adds up — retired at M4, and this is where the note lives, because the
+// rule still binds and someone greping the contract for it must land somewhere. The sum, the
+// once-per-session counting, the unclosed tail, the malformed envelope, the claude
+// `total_cost_usd` path, the model rates, and above all `null` for absence (never `0`, which reads
+// as "free" to whoever sums a week of runs) are enforced in
+// https://github.com/PazsitZ/nightly: `src/adapters/host.mjs` (`parseUsage`, `dollarTotal`) and
+// `src/record.mjs`, witnessed by `tests/nightly/adapters.test.mjs` with fixture claude and pi
+// session logs and by `tests/nightly/record-door.test.mjs`, which proves a schema-invalid record
+// reaches no file at all. That repo's ladder keeps `p5_metered_cost_summed` as the label of the
+// requirement set, and its `tests/nightly/tamper.sh` bites the modules that replaced this guard.
 
 /**
  * [F-6] The nightly drives a host, not a hard-coded CLI.
@@ -550,11 +524,17 @@ function p5_nightly_host_profile() {
   const wrapped = printHost({ FORGE_HOST: 'pi', FORGE_HOST_CMD: '/tmp/forge-host-wrap' });
   assert.equal(wrapped.FORGE_HOST_BIN, '/tmp/forge-host-wrap', 'FORGE_HOST_CMD overrides the binary, not the host');
 
-  // A metered host: same unattended shape as the subscription path, plus a price and a model,
-  // and the guard hook — an API key is a way to authenticate, not a licence to run unguarded.
+  // A metered host: same unattended shape as the subscription path, plus a price and a model.
+  //
+  // One assertion was dropped here at M4: `/nightly-settings\.json/`, "the tool-guard hook loads on
+  // every claude host". It greped a path out of the argv, so it stayed green after the file it named
+  // was deleted — a passing test about a missing file, which is worse than no test because it reads
+  // as coverage. The rule is held where the file is rendered instead: the harness's
+  // `tests/nightly/host-guards.test.mjs` boots a night and reads the guard path back out of the
+  // settings it handed the host, and `tests/nightly/adapters.test.mjs` pins `--settings` in the
+  // argv of every claude profile.
   const metered = printHost({ FORGE_HOST: 'claude-api', FORGE_HOST_MODEL: 'claude-sonnet-4-5' });
   assert.match(metered.FORGE_HOST_ARGV, /--permission-mode dontAsk/, 'the API host runs unattended the same way');
-  assert.match(metered.FORGE_HOST_ARGV, /nightly-settings\.json/, 'the tool-guard hook loads on every claude host');
   assert.match(metered.FORGE_HOST_ARGV, /--max-budget-usd \S+/, 'a metered session stops itself');
   assert.match(metered.FORGE_HOST_ARGV, /--model claude-sonnet-4-5/);
 
@@ -647,7 +627,6 @@ const LANDED = {
   p5_skills_discoverable: ['AC-P5-8', p5_skills_discoverable],
   p5_host_checklist_matches_doctor: ['AC-P5-9', p5_host_checklist_matches_doctor],
   p5_nightly_host_profile: ['F-6', p5_nightly_host_profile],
-  p5_metered_cost_summed: ['F-15', p5_metered_cost_summed],
 };
 
 for (const [name, [ac, fn]] of Object.entries(LANDED)) {

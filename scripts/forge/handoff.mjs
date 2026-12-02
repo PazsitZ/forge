@@ -23,7 +23,7 @@ export const FORM = {
  *
  * SC-handoff-1 as the agents actually specify it (`agents/planner.md`: "the
  * `## handoff-payload` JSON below ... then `---`, then") is a bare JSON object
- * followed by a line containing only `---`. `scripts/nightly/report.py` has read
+ * followed by a line containing only `---`. The nightly report renderer has read
  * runs in exactly that shape all along; the fenced block is what master's
  * *template* shows, so both are accepted — the fenced form first looked for in
  * the region before the divider, then anywhere as a last resort.

@@ -1,10 +1,18 @@
 # `docs/nightly/` — the autonomous forge queue
 
-Drop a story file here. At 02:00 a systemd timer runs
-[`scripts/nightly/nightly-forge.sh`](../../scripts/nightly/nightly-forge.sh),
-which takes each pending story, builds it on its own feature branch through the
-full forge pipeline with no human gates, and leaves one report behind for you to
+Drop a story file here. At 02:00 a systemd timer runs the nightly harness, which
+takes each pending story, builds it on its own feature branch through the full
+forge pipeline with no human gates, and leaves one report behind for you to
 review in the morning.
+
+That harness is no longer in this repository. It is
+[`PazsitZ/nightly`](https://github.com/PazsitZ/nightly), which resolves a pinned
+commit of the driver from here and owns the queue loop, the worktrees, the units,
+the run records and the report renderer. The copy still under
+[`scripts/nightly/`](../../scripts/nightly/) is the superseded original: nothing
+runs it, and it stays only while two acceptance guards here need this repo's
+`report.py` and `cost.py`. Read the commands below as the harness's, and its own
+README for how a night actually runs.
 
 ## Writing a story
 

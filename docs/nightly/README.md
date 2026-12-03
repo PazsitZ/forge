@@ -47,7 +47,7 @@ Goal produces a guess — and that guess will show up in the report's
 | `id` | you | Must match the filename stem. Becomes branch `nightly/<id>`. |
 | `title` | you | One-line imperative summary. |
 | `priority` | you | `1` runs first; higher runs later. Ties break on filename. |
-| `status` | both | `pending` → `running` → `complete` \| `failed` \| `timed-out`. |
+| `status` | both | `pending` → `running` → `complete` \| `failed` \| `timed-out` \| `parked`. |
 | `branch` `run` `verdict` `started` `finished` | runner | Leave blank. Stamped on completion. |
 
 ## Lifecycle
@@ -56,8 +56,13 @@ Goal produces a guess — and that guess will show up in the report's
 docs/nightly/010-grep-tool-cache.md     pending
         │
         ├─ success ──→ docs/nightly/done/010-grep-tool-cache.md
+        ├─ parked ───→ docs/nightly/parked/010-grep-tool-cache.md
         └─ failure ──→ docs/nightly/failed/010-grep-tool-cache.md
 ```
+
+`parked` means a person, a turn cap, or an infrastructure fault stopped the story with its worktree intact, so
+a resume can continue the same branch; the report marks it ⏸. `budget` (¤) and `host-error` (⚠) are the other two
+verdicts a record may carry that are not the story's own failure — read the reason line, not the mark.
 
 The filesystem *is* the queue state — there is no separate ledger to desync. A
 crash mid-run leaves the file in place, so the next night simply retries it.

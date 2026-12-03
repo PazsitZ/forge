@@ -728,6 +728,69 @@ result = report.collect({"id": "S1", "title": "auto docs run", "branch": "nightl
     'the notes must precede the record they explain');
 }
 
+// ---- the verdicts that mean "stopped", not "failed" -------------------------
+
+/**
+ * A parked story, a story that hit a ceiling, and a story whose host never answered are not the story's own
+ * failure, and the morning reader has to be able to tell them apart from the mark alone. `VERDICT_MARK.get(…,
+ * "?")` is the hazard: an unlisted verdict does not raise, it prints a question mark, so a renderer that stopped
+ * keeping up and a night full of waiting stories look identical from the table.
+ *
+ * The verdict vocabulary is nightly's (`src/contract.mjs`, `VERDICT`); this dict is a mirror of it that exists
+ * only because the report still lives here. Both go at `R9`, when nightly's own `src/report.mjs` replaces this
+ * file — which is also why this guard asserts rendering rather than re-listing the enum.
+ */
+function p4_report_marks_a_waiting_verdict() {
+  const py = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("report", ${JSON.stringify(path.join(REPO, 'scripts', 'nightly', 'report.py'))})
+report = importlib.util.module_from_spec(spec); spec.loader.exec_module(report)
+
+def story(v):
+    return {"id": "S-" + v, "title": "the " + v + " story", "branch": "nightly/S-" + v, "verdict": v,
+            "reason": "stopped, not failed", "policy": "auto", "stages": ["planner"], "gates": [],
+            "test_result": None, "diffstat": None, "cost_usd": None, "duration_s": 0,
+            "run_dir": None, "commits": [], "blocking": [], "docs_pending": [], "files_touched": []}
+
+vs = ["parked", "budget", "host-error"]
+# The lists cross the boundary as JSON arrays and are joined in JavaScript. A "\\n" written into a Python source
+# string inside a JS template literal is a real newline by the time Python sees it, and the string literal breaks.
+print(json.dumps({
+    "table": report.summary_table([story(v) for v in vs], "2026-01-01"),
+    "pages": report.story_section(story(vs[0]), None, "2026-01-01")
+        + report.story_section(story(vs[1]), None, "2026-01-01")
+        + report.story_section(story(vs[2]), None, "2026-01-01"),
+}))
+`;
+  const done = spawnSync('python3', ['-c', py], { encoding: 'utf8' });
+  assert.equal(done.status, 0, `report.py failed on the waiting verdicts: ${done.stderr}${done.stdout}`);
+  const out = JSON.parse(done.stdout);
+  const table = out.table.join('\n');
+  const pages = out.pages.join('\n');
+
+  for (const [verdict, mark] of [['parked', '⏸'], ['budget', '¤'], ['host-error', '⚠']]) {
+    assert.ok(table.includes(`${mark} ${verdict}`),
+      `the summary row for ${verdict} must carry ${mark}, not a question mark:
+${table}`);
+    assert.ok(pages.includes(`${mark} ${verdict}`),
+      `the story page for ${verdict} must carry the same mark, so the two views never disagree:
+${pages}`);
+  }
+  assert.ok(!/\?\s(parked|budget|host-error)/.test(table),
+    `a waiting verdict rendered as "?" is the silent failure this guard exists for:
+${table}`);
+
+  // The three must also stay distinguishable from each other. A cleanup that gives them one shared glyph would
+  // still satisfy "not ?", and the reader would be back to guessing whether to resume, retry or restart the host.
+  const marks = ['⏸', '¤', '⚠'];
+  assert.equal(new Set(marks).size, 3, 'the three marks must be three glyphs');
+  for (const m of marks) {
+    assert.notEqual(m, VERDICT_MARK_FALLBACK, `none of them may be the "?" fallback`);
+  }
+}
+
+const VERDICT_MARK_FALLBACK = '?';
+
 /** A run directory is always <project>/docs/workflow/run-<ts>; report.py wants the project. */
 function runProjectRoot(runDir) {
   return path.resolve(path.dirname(runDir), '..', '..');
@@ -794,6 +857,8 @@ const LANDED = {
   p4_tool_guard: ['AC-P4-11', p4_tool_guard],
   p4_single_machine_property: ['AC-P4-12', p4_single_machine_property],
   p4_report_explains_an_auto_skip: ['F-23', p4_report_explains_an_auto_skip],
+  // The verdict vocabulary belongs to nightly; the report that has to render it lives here until R9.
+  p4_report_marks_a_waiting_verdict: ['R7', p4_report_marks_a_waiting_verdict],
 };
 
 for (const [name, [ac, fn]] of Object.entries(LANDED)) {

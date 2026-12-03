@@ -33,6 +33,9 @@ ADAPTER = HERE / "handoff_json.mjs"
 
 STAGES = ["planner", "coder", "qa-reviewer", "test-writer", "docs-writer"]
 
+# Every verdict a record can carry. `.get(…, "?")` below means an unlisted verdict still renders, but a morning
+# reader who finds `? parked` cannot tell a stopped story from a broken renderer, so the list stays complete.
+# `empty` and `skipped` are the queue's words that an older record may still hold.
 VERDICT_MARK = {
     "complete": "✓",
     "empty": "○",
@@ -40,6 +43,9 @@ VERDICT_MARK = {
     "timed-out": "⏱",
     "skipped": "–",
     "dry-run": "·",
+    "parked": "⏸",        # stopped to wait for a person or a turn cap — see the story in `parked/`
+    "budget": "¤",        # a token or dollar ceiling was reached, by the attempt or the night
+    "host-error": "⚠",    # the host never answered; nothing here says what the agent thought
 }
 
 # A diff big enough to blow up the side file is a diff you review in git anyway.
